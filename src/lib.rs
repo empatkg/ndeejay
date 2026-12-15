@@ -3,6 +3,7 @@ pub mod net;
 
 use audio::{
     decode_audio_file, AudioEngine, BeatFxType, ColorFxType, CrossfaderCurve, DeckState, FxTarget,
+    JogTouchZone,
 };
 use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use net::{NetEvent, OnlineB2bClient, RoomSignal};
@@ -99,7 +100,7 @@ impl NdeejayApp {
             Ok(engine) => Self {
                 engine: Some(engine),
                 status_msg:
-                    "PRO DJ LINK READY — CDJ-3000 × DJM-A10 (Double-click knob/fader untuk reset ke 0)"
+                    "PRO DJ LINK READY — Top Platter = Vinyl Scratch & Backspin | Outer Ring = Pitch Bend | Double-click knob = Reset"
                         .to_string(),
                 bpm_range_idx: 0,
                 tap_times_a: Vec::new(),
@@ -359,7 +360,12 @@ impl NdeejayApp {
     }
 }
 
-/// Hardware-Style Rotary Knob dengan Arc Indicator & Double-Click Reset ke 0/Default
+fn draw_hardware_box(ui: &egui::Ui, rect: Rect, border_col: Color32) {
+    let p = ui.painter();
+    p.rect_filled(rect, 5.0, Color32::from_rgb(18, 21, 27));
+    p.rect_stroke(rect, 5.0, Stroke::new(1.2, border_col));
+}
+
 fn render_rotary_knob(
     ui: &mut egui::Ui,
     label: &str,
@@ -374,12 +380,13 @@ fn render_rotary_knob(
     let max_v = *range.end();
 
     ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
 
         if resp.dragged() {
             let delta = -resp.drag_delta().y + resp.drag_delta().x * 0.4;
             let span = max_v - min_v;
-            *value = (*value + (delta / 95.0) * span).clamp(min_v, max_v);
+            *value = (*value + (delta / 90.0) * span).clamp(min_v, max_v);
             changed = true;
         }
         let dbl = resp.double_clicked()
@@ -391,7 +398,6 @@ fn render_rotary_knob(
         }
 
         let norm = ((*value - min_v) / (max_v - min_v).max(0.0001)).clamp(0.0, 1.0);
-        // Sudut knob: -135 deg (7:30) sampai +135 deg (4:30), 0 deg = atas (12:00)
         let start_ang = -PI * 0.75 - PI * 0.5;
         let end_ang = PI * 0.75 - PI * 0.5;
         let cur_ang = start_ang + norm * (end_ang - start_ang);
@@ -400,12 +406,10 @@ fn render_rotary_knob(
         let r = size * 0.44;
         let p = ui.painter();
 
-        // Outer ring track
-        p.circle_filled(center, r, Color32::from_rgb(24, 27, 34));
-        p.circle_stroke(center, r, Stroke::new(1.5, Color32::from_rgb(65, 72, 86)));
+        p.circle_filled(center, r, Color32::from_rgb(25, 29, 37));
+        p.circle_stroke(center, r, Stroke::new(1.4, Color32::from_rgb(68, 76, 92)));
 
-        // Active arc segments
-        let steps = 16;
+        let steps = 14;
         let def_norm = ((default_val - min_v) / (max_v - min_v).max(0.0001)).clamp(0.0, 1.0);
         let a_from = start_ang + def_norm.min(norm) * (end_ang - start_ang);
         let a_to = start_ang + def_norm.max(norm) * (end_ang - start_ang);
@@ -423,7 +427,6 @@ fn render_rotary_knob(
             }
         }
 
-        // Pointer notch
         let notch_col = if (*value - default_val).abs() < 0.015 {
             Color32::WHITE
         } else {
@@ -440,13 +443,13 @@ fn render_rotary_knob(
                     center.y + cur_ang.sin() * (r * 0.90),
                 ),
             ],
-            Stroke::new(2.2, notch_col),
+            Stroke::new(2.1, notch_col),
         );
 
         if !label.is_empty() {
             ui.label(
                 egui::RichText::new(label)
-                    .size(8.5)
+                    .size(8.0)
                     .color(Color32::LIGHT_GRAY),
             );
         }
@@ -487,8 +490,8 @@ impl eframe::App for NdeejayApp {
         self.poll_network();
 
         let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(15, 17, 21);
-        visuals.window_fill = Color32::from_rgb(20, 23, 28);
+        visuals.panel_fill = Color32::from_rgb(13, 15, 19);
+        visuals.window_fill = Color32::from_rgb(18, 21, 26);
         ctx.set_visuals(visuals);
 
         let mut load_dialog_a = false;
@@ -503,10 +506,10 @@ impl eframe::App for NdeejayApp {
         // === TOP PRO DJ LINK HEADER ===
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new("ndeejay")
-                        .size(15.5)
+                        .size(15.0)
                         .color(Color32::WHITE)
                         .strong(),
                 );
@@ -525,11 +528,11 @@ impl eframe::App for NdeejayApp {
                 ui.separator();
 
                 ui.label("DJ:");
-                ui.add(egui::TextEdit::singleline(&mut self.dj_name).desired_width(64.0));
+                ui.add(egui::TextEdit::singleline(&mut self.dj_name).desired_width(60.0));
                 ui.label("Relay:");
-                ui.add(egui::TextEdit::singleline(&mut self.relay_url).desired_width(140.0));
+                ui.add(egui::TextEdit::singleline(&mut self.relay_url).desired_width(135.0));
                 ui.label("Room:");
-                ui.add(egui::TextEdit::singleline(&mut self.room_code).desired_width(70.0));
+                ui.add(egui::TextEdit::singleline(&mut self.room_code).desired_width(68.0));
 
                 if self.client.is_none() {
                     if ui
@@ -537,7 +540,7 @@ impl eframe::App for NdeejayApp {
                             egui::Button::new(
                                 egui::RichText::new("🌐 GO LIVE")
                                     .strong()
-                                    .size(10.5)
+                                    .size(10.0)
                                     .color(Color32::BLACK),
                             )
                             .fill(Color32::from_rgb(0, 229, 255)),
@@ -597,12 +600,12 @@ impl eframe::App for NdeejayApp {
             });
             ui.label(
                 egui::RichText::new(&self.status_msg)
-                    .size(10.5)
+                    .size(10.0)
                     .color(Color32::from_rgb(145, 160, 180)),
             );
         });
 
-        // === CENTRAL WORKSPACE: PRO DJ LINK WAVEFORMS + DUAL CDJ-3000 + DJM-A10 ===
+        // === CENTRAL WORKSPACE ===
         egui::CentralPanel::default().show(ctx, |ui| {
             {
                 let Some(engine) = &self.engine else {
@@ -642,6 +645,8 @@ impl eframe::App for NdeejayApp {
                     || mixer.deck_b.is_playing
                     || mixer.deck_a.is_scratching
                     || mixer.deck_b.is_scratching
+                    || mixer.deck_a.platter_velocity.abs() > 0.01
+                    || mixer.deck_b.platter_velocity.abs() > 0.01
                     || mixer.partner_peak > 0.005;
 
                 // 1. CDJ-3000 PRO DJ LINK PHASE METER + STACKED RGB WAVEFORMS
@@ -649,76 +654,127 @@ impl eframe::App for NdeejayApp {
                     render_cdj3000_link_display(ui, &mut mixer.deck_a, &mut mixer.deck_b, dt);
                 });
 
-                ui.add_space(2.0);
+                ui.add_space(4.0);
+
+                // 2. EXPLICIT PIXEL-LOCKED 3-PANEL HARDWARE DECKS & MIXER
+                let avail_w = ui.available_width();
+                let browser_reserve = 128.0;
+                let deck_area_h = (ui.available_height() - browser_reserve).max(340.0);
+                let (deck_area_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(avail_w, deck_area_h), Sense::hover());
+
+                let gap = 6.0;
+                let mixer_w = (avail_w * 0.27).clamp(320.0, 440.0);
+                let deck_w = ((avail_w - mixer_w - gap * 2.0) * 0.5).max(300.0);
+
+                let rect_p1 = Rect::from_min_size(
+                    deck_area_rect.min,
+                    Vec2::new(deck_w, deck_area_h),
+                );
+                let rect_mix = Rect::from_min_size(
+                    Pos2::new(rect_p1.right() + gap, deck_area_rect.top()),
+                    Vec2::new(mixer_w, deck_area_h),
+                );
+                let rect_p2 = Rect::from_min_size(
+                    Pos2::new(rect_mix.right() + gap, deck_area_rect.top()),
+                    Vec2::new(deck_w, deck_area_h),
+                );
 
                 let bpm_a = mixer.deck_a.effective_bpm();
                 let bpm_b = mixer.deck_b.effective_bpm();
-                let key_pc_a = mixer.deck_a.track.as_ref().map(|t| (t.pitch_class as i32 + mixer.deck_a.key_shift).rem_euclid(12) as u8);
-                let key_pc_b = mixer.deck_b.track.as_ref().map(|t| (t.pitch_class as i32 + mixer.deck_b.key_shift).rem_euclid(12) as u8);
+                let key_pc_a = mixer
+                    .deck_a
+                    .track
+                    .as_ref()
+                    .map(|t| (t.pitch_class as i32 + mixer.deck_a.key_shift).rem_euclid(12) as u8);
+                let key_pc_b = mixer
+                    .deck_b
+                    .track
+                    .as_ref()
+                    .map(|t| (t.pitch_class as i32 + mixer.deck_b.key_shift).rem_euclid(12) as u8);
 
-                // 2. [CDJ-3000 PLAYER 1] | [DJM-A10 FLAGSHIP MIXER] | [CDJ-3000 PLAYER 2]
-                ui.columns(3, |cols| {
-                    cols[0].group(|ui| {
-                        let res = render_cdj3000_player(
-                            ui,
-                            true,
-                            "PLAYER 1",
-                            Color32::from_rgb(0, 212, 255),
-                            &mut mixer.deck_a,
-                            bpm_b,
-                            key_pc_b,
-                            &mut self.tap_times_a,
-                            &mut self.del_cue_a,
-                            &mut self.last_jog_angle_a,
-                            dt,
-                        );
-                        if res.load_dialog {
-                            load_dialog_a = true;
-                        }
-                        if res.changed {
-                            status_dirty = true;
-                        }
-                    });
+                // PLAYER 1 (CDJ-3000)
+                draw_hardware_box(ui, rect_p1, Color32::from_rgb(0, 140, 180));
+                let inner_p1 = rect_p1.shrink(6.0);
+                ui.allocate_ui_at_rect(inner_p1, |ui| {
+                    ui.set_clip_rect(inner_p1);
+                    let mut is_master = !mixer.master_deck_is_b;
+                    let res = render_cdj3000_player(
+                        ui,
+                        true,
+                        "PLAYER 1",
+                        Color32::from_rgb(0, 212, 255),
+                        &mut mixer.deck_a,
+                        &mut is_master,
+                        bpm_b,
+                        key_pc_b,
+                        &mut self.tap_times_a,
+                        &mut self.del_cue_a,
+                        &mut self.last_jog_angle_a,
+                        dt,
+                    );
+                    if is_master {
+                        mixer.master_deck_is_b = false;
+                    }
+                    if res.load_dialog {
+                        load_dialog_a = true;
+                    }
+                    if res.changed {
+                        status_dirty = true;
+                    }
+                });
 
-                    cols[1].group(|ui| {
-                        render_djm_a10_mixer(
-                            ui,
-                            mixer,
-                            &self.dj_name,
-                            &self.partner,
-                            &mut self.chat_input,
-                            &mut self.chat_log,
-                            &self.client,
-                            &mut self.tap_times_fx,
-                            &mut status_dirty,
-                        );
-                    });
+                // DJM-A10 FLAGSHIP MIXER
+                draw_hardware_box(ui, rect_mix, Color32::from_rgb(170, 130, 25));
+                let inner_mix = rect_mix.shrink(6.0);
+                ui.allocate_ui_at_rect(inner_mix, |ui| {
+                    ui.set_clip_rect(inner_mix);
+                    render_djm_a10_mixer(
+                        ui,
+                        mixer,
+                        &self.dj_name,
+                        &self.partner,
+                        &mut self.chat_input,
+                        &mut self.chat_log,
+                        &self.client,
+                        &mut self.tap_times_fx,
+                        &mut status_dirty,
+                    );
+                });
 
-                    cols[2].group(|ui| {
-                        let res = render_cdj3000_player(
-                            ui,
-                            false,
-                            "PLAYER 2",
-                            Color32::from_rgb(255, 82, 82),
-                            &mut mixer.deck_b,
-                            bpm_a,
-                            key_pc_a,
-                            &mut self.tap_times_b,
-                            &mut self.del_cue_b,
-                            &mut self.last_jog_angle_b,
-                            dt,
-                        );
-                        if res.load_dialog {
-                            load_dialog_b = true;
-                        }
-                        if res.changed {
-                            status_dirty = true;
-                        }
-                    });
+                // PLAYER 2 (CDJ-3000)
+                draw_hardware_box(ui, rect_p2, Color32::from_rgb(180, 50, 50));
+                let inner_p2 = rect_p2.shrink(6.0);
+                ui.allocate_ui_at_rect(inner_p2, |ui| {
+                    ui.set_clip_rect(inner_p2);
+                    let mut is_master = mixer.master_deck_is_b;
+                    let res = render_cdj3000_player(
+                        ui,
+                        false,
+                        "PLAYER 2",
+                        Color32::from_rgb(255, 82, 82),
+                        &mut mixer.deck_b,
+                        &mut is_master,
+                        bpm_a,
+                        key_pc_a,
+                        &mut self.tap_times_b,
+                        &mut self.del_cue_b,
+                        &mut self.last_jog_angle_b,
+                        dt,
+                    );
+                    if is_master {
+                        mixer.master_deck_is_b = true;
+                    }
+                    if res.load_dialog {
+                        load_dialog_b = true;
+                    }
+                    if res.changed {
+                        status_dirty = true;
+                    }
                 });
             }
 
-            ui.add_space(2.0);
+            ui.add_space(4.0);
 
             // 3. BOTTOM REKORDBOX / USB COLLECTION BROWSER
             ui.group(|ui| {
@@ -776,7 +832,7 @@ impl eframe::App for NdeejayApp {
 
                 let query = self.browser_search.to_lowercase();
                 egui::ScrollArea::vertical()
-                    .max_height(105.0)
+                    .max_height(88.0)
                     .show(ui, |ui| {
                         if self.browser_files.is_empty() {
                             ui.label(
@@ -884,17 +940,15 @@ fn rekordbox_rgb_color(band: [f32; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// CDJ-3000 Pro DJ Link Phase Meter + Stacked 3-Band RGB Zoomed Waveforms
 fn render_cdj3000_link_display(
     ui: &mut egui::Ui,
     deck_a: &mut DeckState,
     deck_b: &mut DeckState,
     dt: f32,
 ) {
-    // 4-Beat Phase Meter Bar (CDJ-3000 Signature Feature)
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("PHASE METER")
+            egui::RichText::new("PRO DJ LINK • PHASE METER")
                 .size(9.5)
                 .strong()
                 .color(Color32::GRAY),
@@ -904,7 +958,7 @@ fn render_cdj3000_link_display(
         draw_4beat_phase_blocks(ui, deck_b, Color32::from_rgb(255, 82, 82));
     });
 
-    let total_h = 68.0;
+    let total_h = 64.0;
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), total_h), Sense::click_and_drag());
     let p = ui.painter_at(rect);
@@ -939,15 +993,18 @@ fn render_cdj3000_link_display(
         let vel = (-dx / (rect.width() / 8.0)) / dt;
         if let Some(pos) = resp.interact_pointer_pos() {
             if pos.y < rect.top() + half_h {
+                deck_a.jog_touch_zone = JogTouchZone::TopPlatter;
                 deck_a.is_scratching = true;
                 deck_a.scratch_velocity = vel.clamp(-6.0, 6.0);
             } else {
+                deck_b.jog_touch_zone = JogTouchZone::TopPlatter;
                 deck_b.is_scratching = true;
                 deck_b.scratch_velocity = vel.clamp(-6.0, 6.0);
             }
         }
     } else if resp.drag_stopped() {
         if deck_a.is_scratching {
+            deck_a.jog_touch_zone = JogTouchZone::None;
             deck_a.is_scratching = false;
             deck_a.scratch_velocity = 0.0;
             if deck_a.slip_mode {
@@ -955,6 +1012,7 @@ fn render_cdj3000_link_display(
             }
         }
         if deck_b.is_scratching {
+            deck_b.jog_touch_zone = JogTouchZone::None;
             deck_b.is_scratching = false;
             deck_b.scratch_velocity = 0.0;
             if deck_b.slip_mode {
@@ -1027,7 +1085,6 @@ fn draw_zoomed_rgb_lane(p: &egui::Painter, rect: Rect, deck: &DeckState) {
         );
     }
 
-    // Slip Mode ghost cursor jika Slip aktif
     if deck.slip_mode && (deck.is_scratching || deck.loop_active) {
         let slip_sec = deck.slip_position / track.sample_rate as f64;
         let ratio = ((slip_sec - start_sec) / window_secs) as f32;
@@ -1080,6 +1137,7 @@ fn render_cdj3000_player(
     player_label: &str,
     accent: Color32,
     deck: &mut DeckState,
+    is_master_deck: &mut bool,
     other_deck_bpm: f32,
     other_deck_key_pc: Option<u8>,
     tap_times: &mut Vec<Instant>,
@@ -1092,38 +1150,60 @@ fn render_cdj3000_player(
         changed: false,
     };
 
-    // === CDJ-3000 TOP TOUCH SCREEN HEADER ===
+    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+
+    // === ROW 1: PLAYER BADGE + TRACK TITLE + MASTER + LOAD ===
     ui.horizontal(|ui| {
         ui.add(
             egui::Button::new(
                 egui::RichText::new(player_label)
                     .strong()
-                    .size(11.0)
+                    .size(10.5)
                     .color(Color32::BLACK),
             )
             .fill(accent),
         );
 
+        let mst_btn = egui::Button::new(
+            egui::RichText::new("MASTER")
+                .strong()
+                .size(9.0)
+                .color(if *is_master_deck {
+                    Color32::BLACK
+                } else {
+                    Color32::GRAY
+                }),
+        )
+        .fill(if *is_master_deck {
+            Color32::from_rgb(255, 145, 0)
+        } else {
+            Color32::from_rgb(28, 32, 40)
+        });
+        if ui.add(mst_btn).clicked() {
+            *is_master_deck = true;
+        }
+
+        if ui.small_button("📂 LOAD").clicked() {
+            res.load_dialog = true;
+        }
+
         let title = deck
             .track
             .as_ref()
             .map(|t| t.title.as_str())
-            .unwrap_or("NO DISC / USB");
-        ui.label(
-            egui::RichText::new(title)
-                .strong()
-                .size(12.0)
-                .color(Color32::WHITE),
+            .unwrap_or("NO USB / DISC");
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(title)
+                    .strong()
+                    .size(11.0)
+                    .color(Color32::WHITE),
+            )
+            .truncate(),
         );
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("📂 LOAD").clicked() {
-                res.load_dialog = true;
-            }
-        });
     });
 
-    // Time + Key + Master Tempo + Slip + Beat Sync
+    // === ROW 2: TIME + KEY + KEY SYNC + Q / SLIP / MT / SYNC ===
     let (progress, elapsed_sec, rem_sec, eff_bpm) = if let Some(track) = &deck.track {
         let total_samples = track.samples.len().max(1) as f64;
         let prog = (deck.position / total_samples).clamp(0.0, 1.0) as f32;
@@ -1133,7 +1213,7 @@ fn render_cdj3000_player(
             prog,
             elapsed,
             (total - elapsed).max(0.0),
-            deck.manual_bpm * deck.speed,
+            deck.effective_bpm(),
         )
     } else {
         (0.0, 0.0, 0.0, 0.0)
@@ -1142,23 +1222,22 @@ fn render_cdj3000_player(
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(format!(
-                "-{:02}:{:02} | {:02}:{:02}",
+                "-{:02}:{:02}|{:02}:{:02}",
                 (rem_sec as u64) / 60,
                 (rem_sec as u64) % 60,
                 (elapsed_sec as u64) / 60,
                 (elapsed_sec as u64) % 60,
             ))
             .monospace()
-            .size(10.5)
+            .size(10.0)
             .color(Color32::LIGHT_GRAY),
         );
 
-        // Harmonic Key & Key Shift (- / + / KEY SYNC)
         ui.label(
             egui::RichText::new(format!("KEY:{}", deck.displayed_key()))
                 .monospace()
                 .strong()
-                .size(10.5)
+                .size(10.0)
                 .color(Color32::from_rgb(0, 230, 118)),
         );
         if ui.small_button("-").clicked() && deck.track.is_some() {
@@ -1177,74 +1256,92 @@ fn render_cdj3000_player(
             }
         }
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // BEAT SYNC
-            if ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new("SYNC")
-                            .strong()
-                            .size(10.0)
-                            .color(Color32::BLACK),
-                    )
-                    .fill(accent),
-                )
-                .clicked()
-            {
-                if deck.track.is_some() && other_deck_bpm > 0.0 && deck.manual_bpm > 0.0 {
-                    let min_s = 1.0 - deck.tempo_range;
-                    let max_s = 1.0 + deck.tempo_range;
-                    deck.speed = (other_deck_bpm / deck.manual_bpm).clamp(min_s, max_s);
-                    res.changed = true;
-                }
-            }
-
-            // MASTER TEMPO (MT)
-            let mt_btn = egui::Button::new(
-                egui::RichText::new("MT")
-                    .strong()
-                    .size(10.0)
-                    .color(if deck.master_tempo {
-                        Color32::BLACK
-                    } else {
-                        Color32::GRAY
-                    }),
-            )
-            .fill(if deck.master_tempo {
-                Color32::from_rgb(255, 82, 82)
-            } else {
-                Color32::from_rgb(30, 34, 42)
-            });
-            if ui.add(mt_btn).clicked() {
-                deck.master_tempo = !deck.master_tempo;
-            }
-
-            // SLIP MODE
-            let slip_btn = egui::Button::new(
-                egui::RichText::new("SLIP")
-                    .strong()
-                    .size(10.0)
-                    .color(if deck.slip_mode {
-                        Color32::BLACK
-                    } else {
-                        Color32::GRAY
-                    }),
-            )
-            .fill(if deck.slip_mode {
-                Color32::from_rgb(255, 193, 7)
-            } else {
-                Color32::from_rgb(30, 34, 42)
-            });
-            if ui.add(slip_btn).clicked() {
-                deck.slip_mode = !deck.slip_mode;
-                deck.slip_position = deck.position;
-            }
+        // Quantize (Q)
+        let q_btn = egui::Button::new(
+            egui::RichText::new("Q")
+                .strong()
+                .size(9.5)
+                .color(if deck.quantize {
+                    Color32::BLACK
+                } else {
+                    Color32::GRAY
+                }),
+        )
+        .fill(if deck.quantize {
+            Color32::from_rgb(255, 65, 65)
+        } else {
+            Color32::from_rgb(28, 32, 40)
         });
+        if ui.add(q_btn).clicked() {
+            deck.quantize = !deck.quantize;
+        }
+
+        // SLIP
+        let slip_btn = egui::Button::new(
+            egui::RichText::new("SLIP")
+                .strong()
+                .size(9.5)
+                .color(if deck.slip_mode {
+                    Color32::BLACK
+                } else {
+                    Color32::GRAY
+                }),
+        )
+        .fill(if deck.slip_mode {
+            Color32::from_rgb(255, 193, 7)
+        } else {
+            Color32::from_rgb(28, 32, 40)
+        });
+        if ui.add(slip_btn).clicked() {
+            deck.slip_mode = !deck.slip_mode;
+            deck.slip_position = deck.position;
+        }
+
+        // MASTER TEMPO (MT)
+        let mt_btn = egui::Button::new(
+            egui::RichText::new("MT")
+                .strong()
+                .size(9.5)
+                .color(if deck.master_tempo {
+                    Color32::BLACK
+                } else {
+                    Color32::GRAY
+                }),
+        )
+        .fill(if deck.master_tempo {
+            Color32::from_rgb(255, 82, 82)
+        } else {
+            Color32::from_rgb(28, 32, 40)
+        });
+        if ui.add(mt_btn).clicked() {
+            deck.master_tempo = !deck.master_tempo;
+        }
+
+        // BEAT SYNC
+        if ui
+            .add(
+                egui::Button::new(
+                    egui::RichText::new("SYNC")
+                        .strong()
+                        .size(9.5)
+                        .color(Color32::BLACK),
+                )
+                .fill(accent),
+            )
+            .clicked()
+        {
+            if deck.track.is_some() && other_deck_bpm > 0.0 && deck.manual_bpm > 0.0 {
+                let min_s = 1.0 - deck.tempo_range;
+                let max_s = 1.0 + deck.tempo_range;
+                deck.speed = (other_deck_bpm / deck.manual_bpm).clamp(min_s, max_s);
+                res.changed = true;
+            }
+        }
     });
 
-    // CDJ-3000 Touch Preview / Needle Search Full-Track RGB Waveform
+    // === ROW 3: NEEDLE SEARCH / TOUCH PREVIEW RGB WAVEFORM ===
     let (wf_rect, wf_resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click_and_drag());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click_and_drag());
     let painter = ui.painter_at(wf_rect);
     painter.rect_filled(wf_rect, 3.0, Color32::from_rgb(10, 12, 16));
 
@@ -1278,6 +1375,14 @@ fn render_cdj3000_player(
             );
         }
 
+        for &mc in &deck.memory_cues {
+            let mx = wf_rect.left() + (mc / total_len) as f32 * wf_rect.width();
+            painter.line_segment(
+                [Pos2::new(mx, wf_rect.top()), Pos2::new(mx, wf_rect.top() + 6.0)],
+                Stroke::new(2.0, Color32::from_rgb(255, 60, 60)),
+            );
+        }
+
         for (idx, hc) in deck.hot_cues.iter().enumerate() {
             if let Some(pos) = hc {
                 let hx = wf_rect.left() + (*pos / total_len) as f32 * wf_rect.width();
@@ -1303,9 +1408,10 @@ fn render_cdj3000_player(
         }
     }
 
-    // === 8 HORIZONTAL HOT CUE PADS (A-H) DIRECTLY BELOW SCREEN (SIGNATURE CDJ-3000) ===
+    // === ROW 4: 8 HORIZONTAL HOT CUE PADS (A-H) + DEL + MEMORY CUE ===
     ui.horizontal(|ui| {
         let pad_labels = ["A", "B", "C", "D", "E", "F", "G", "H"];
+        let pad_w = ((ui.available_width() - 125.0) / 8.0).clamp(22.0, 44.0);
         for idx in 0..8 {
             let is_set = deck.hot_cues[idx].is_some();
             let fill = if is_set {
@@ -1321,11 +1427,11 @@ fn render_cdj3000_player(
             let btn = egui::Button::new(
                 egui::RichText::new(pad_labels[idx])
                     .strong()
-                    .size(10.0)
+                    .size(9.5)
                     .color(fg),
             )
             .fill(fill)
-            .min_size(Vec2::new(27.0, 20.0));
+            .min_size(Vec2::new(pad_w, 19.0));
             if ui.add(btn).clicked() {
                 deck.trigger_hot_cue(idx, *del_cue_mode);
                 if *del_cue_mode {
@@ -1335,7 +1441,7 @@ fn render_cdj3000_player(
         }
         let del_btn = egui::Button::new(
             egui::RichText::new("DEL")
-                .size(9.0)
+                .size(8.5)
                 .color(if *del_cue_mode {
                     Color32::WHITE
                 } else {
@@ -1350,21 +1456,37 @@ fn render_cdj3000_player(
         if ui.add(del_btn).clicked() {
             *del_cue_mode = !*del_cue_mode;
         }
+        if ui.small_button("MEM").clicked() {
+            deck.store_memory_cue();
+        }
+        if ui.small_button("<M").clicked() {
+            deck.jump_memory_cue(false);
+        }
+        if ui.small_button("M>").clicked() {
+            deck.jump_memory_cue(true);
+        }
     });
 
-    // Auto Beat Loop + Beat Jump + BPM Tools
+    // === ROW 5: AUTO LOOP + BEAT JUMP + BEATGRID ===
     ui.horizontal(|ui| {
-        for beats in [4.0_f32, 8.0] {
+        for &(lbl, beats) in &[
+            ("1/2", 0.5_f32),
+            ("1", 1.0),
+            ("2", 2.0),
+            ("4", 4.0),
+            ("8", 8.0),
+            ("16", 16.0),
+        ] {
             let active = deck.loop_active && (deck.loop_beats - beats).abs() < 0.01;
             let btn = egui::Button::new(
-                egui::RichText::new(format!("{}B", beats as u32))
-                    .size(9.5)
+                egui::RichText::new(lbl)
+                    .size(9.0)
                     .color(if active { Color32::BLACK } else { Color32::WHITE }),
             )
             .fill(if active {
                 Color32::from_rgb(255, 160, 0)
             } else {
-                Color32::from_rgb(32, 36, 44)
+                Color32::from_rgb(30, 34, 42)
             });
             if ui.add(btn).clicked() {
                 if active {
@@ -1374,21 +1496,21 @@ fn render_cdj3000_player(
                 }
             }
         }
-        if ui.small_button("1/2").clicked() {
-            deck.halve_loop();
-        }
-        if ui.small_button("2X").clicked() {
-            deck.double_loop();
-        }
         if ui.small_button("IN").clicked() {
-            deck.loop_start = deck.position;
+            deck.loop_start = deck.snap_to_grid(deck.position);
         }
         if ui.small_button("OUT").clicked() && deck.position > deck.loop_start + 100.0 {
-            deck.loop_end = deck.position;
+            deck.loop_end = deck.snap_to_grid(deck.position);
             deck.loop_active = true;
         }
         if ui.small_button("EXIT").clicked() && deck.loop_active {
             deck.exit_loop();
+        }
+        if ui.small_button("1/2X").clicked() {
+            deck.halve_loop();
+        }
+        if ui.small_button("2X").clicked() {
+            deck.double_loop();
         }
         if ui.small_button("<4").clicked() {
             deck.beat_jump(-4.0);
@@ -1404,14 +1526,53 @@ fn render_cdj3000_player(
         }
     });
 
-    // === CDJ-3000 FULL-SIZE JOG WHEEL + ON-JOG LCD + VINYL SPEED + PITCH FADER ===
-    ui.horizontal(|ui| {
-        if !is_left_deck {
-            render_pitch_fader(ui, deck, &mut res.changed);
-        }
+    // === ROW 6: REALISTIC DUAL-ZONE JOG WHEEL + JOG FEEL / BRAKE + PITCH FADER ===
+    let jog_area_h = (ui.available_height() - 36.0).clamp(145.0, 225.0);
+    let (jog_row_rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), jog_area_h), Sense::hover());
 
-        // Left/Right side controls next to Jog Wheel: VINYL/CDJ + RELEASE speed + ÷2/×2/TAP
-        ui.vertical(|ui| {
+    let pitch_w = 52.0;
+    let side_ctrl_w = 82.0;
+    let jog_size = (jog_row_rect.height() - 4.0)
+        .min(jog_row_rect.width() - pitch_w - side_ctrl_w - 16.0)
+        .clamp(135.0, 220.0);
+
+    let (pitch_rect, side_rect, wheel_rect) = if is_left_deck {
+        let side = Rect::from_min_size(
+            jog_row_rect.min,
+            Vec2::new(side_ctrl_w, jog_row_rect.height()),
+        );
+        let pitch = Rect::from_min_size(
+            Pos2::new(jog_row_rect.right() - pitch_w, jog_row_rect.top()),
+            Vec2::new(pitch_w, jog_row_rect.height()),
+        );
+        let mid_cx = (side.right() + pitch.left()) * 0.5;
+        let wheel = Rect::from_center_size(
+            Pos2::new(mid_cx, jog_row_rect.center().y),
+            Vec2::splat(jog_size),
+        );
+        (pitch, side, wheel)
+    } else {
+        let pitch = Rect::from_min_size(
+            jog_row_rect.min,
+            Vec2::new(pitch_w, jog_row_rect.height()),
+        );
+        let side = Rect::from_min_size(
+            Pos2::new(jog_row_rect.right() - side_ctrl_w, jog_row_rect.top()),
+            Vec2::new(side_ctrl_w, jog_row_rect.height()),
+        );
+        let mid_cx = (pitch.right() + side.left()) * 0.5;
+        let wheel = Rect::from_center_size(
+            Pos2::new(mid_cx, jog_row_rect.center().y),
+            Vec2::splat(jog_size),
+        );
+        (pitch, side, wheel)
+    };
+
+    // Side Controls (VINYL/CDJ, JOG FEEL, BRAKE/REL, BPM ÷2 / ×2 / TAP)
+    ui.allocate_ui_at_rect(side_rect, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
             let v_btn = egui::Button::new(
                 egui::RichText::new(if deck.vinyl_mode { "VINYL" } else { "CDJ" })
                     .size(9.5)
@@ -1427,15 +1588,26 @@ fn render_cdj3000_player(
                 deck.vinyl_mode = !deck.vinyl_mode;
             }
 
-            render_rotary_knob(
-                ui,
-                "RELEASE",
-                &mut deck.vinyl_release_sec,
-                0.01..=1.2,
-                0.12,
-                accent,
-                26.0,
-            );
+            ui.horizontal(|ui| {
+                render_rotary_knob(
+                    ui,
+                    "FEEL",
+                    &mut deck.jog_feel,
+                    0.0..=1.0,
+                    0.25,
+                    accent,
+                    24.0,
+                );
+                render_rotary_knob(
+                    ui,
+                    "BRAKE",
+                    &mut deck.vinyl_release_sec,
+                    0.01..=1.4,
+                    0.25,
+                    Color32::from_rgb(255, 193, 7),
+                    24.0,
+                );
+            });
 
             ui.horizontal(|ui| {
                 if ui.small_button("÷2").clicked() && deck.track.is_some() {
@@ -1447,7 +1619,7 @@ fn render_cdj3000_player(
                     res.changed = true;
                 }
             });
-            if ui.small_button("TAP").clicked() && deck.track.is_some() {
+            if ui.small_button("TAP BPM").clicked() && deck.track.is_some() {
                 let now = Instant::now();
                 if let Some(&last) = tap_times.last() {
                     if now.duration_since(last).as_secs_f32() > 2.0 {
@@ -1473,132 +1645,204 @@ fn render_cdj3000_player(
                 }
             }
         });
+    });
 
-        // CDJ-3000 Jog Wheel (154px)
-        let jog_size = 154.0;
-        let (jog_rect, jog_resp) =
-            ui.allocate_exact_size(Vec2::splat(jog_size), Sense::click_and_drag());
-        let center = jog_rect.center();
-        let radius = jog_size * 0.48;
+    // Pitch Fader Column
+    ui.allocate_ui_at_rect(pitch_rect, |ui| {
+        render_pitch_fader(ui, deck, &mut res.changed);
+    });
 
-        if jog_resp.is_pointer_button_down_on() && deck.track.is_some() {
-            if deck.vinyl_mode {
-                deck.is_scratching = true;
-                if let Some(pos) = jog_resp.interact_pointer_pos() {
-                    let v = pos - center;
-                    let cur_angle = v.y.atan2(v.x);
-                    if let Some(prev_angle) = *last_jog_angle {
-                        let mut d_angle = cur_angle - prev_angle;
-                        while d_angle > PI {
-                            d_angle -= TAU;
-                        }
-                        while d_angle < -PI {
-                            d_angle += TAU;
-                        }
+    // === REALISTIC DUAL-ZONE CDJ-3000 JOG WHEEL ===
+    let jog_resp = ui.interact(
+        wheel_rect,
+        ui.id().with(player_label).with("jog_wheel"),
+        Sense::click_and_drag(),
+    );
+    let center = wheel_rect.center();
+    let outer_r = jog_size * 0.49;
+    let top_platter_r = outer_r * 0.74;
+    let lcd_r = outer_r * 0.45;
+
+    if jog_resp.is_pointer_button_down_on() && deck.track.is_some() {
+        if let Some(pos) = jog_resp.interact_pointer_pos() {
+            let v = pos - center;
+            let dist = v.length();
+            let cur_angle = v.y.atan2(v.x);
+
+            // Kunci zona sentuh saat awal menyentuh jog wheel
+            if deck.jog_touch_zone == JogTouchZone::None {
+                deck.jog_touch_zone = if dist <= top_platter_r {
+                    JogTouchZone::TopPlatter
+                } else {
+                    JogTouchZone::OuterRing
+                };
+            }
+
+            if let Some(prev_angle) = *last_jog_angle {
+                let mut d_angle = cur_angle - prev_angle;
+                while d_angle > PI {
+                    d_angle -= TAU;
+                }
+                while d_angle < -PI {
+                    d_angle += TAU;
+                }
+
+                match deck.jog_touch_zone {
+                    JogTouchZone::TopPlatter if deck.vinyl_mode => {
+                        // Top Platter Capacitive Vinyl Scratch (1 putaran = 1.8 detik audio)
+                        deck.is_scratching = true;
+                        deck.pitch_bend = 0.0;
                         let angular_vel = (d_angle / TAU) * 1.8 / dt;
-                        let drag_x_vel = (jog_resp.drag_delta().x / (radius * 1.5)) / dt;
-                        let combined = if d_angle.abs() > 0.001 {
+                        let drag_x_vel = (jog_resp.drag_delta().x / (outer_r * 1.4)) / dt;
+                        let combined = if d_angle.abs() > 0.0005 {
                             angular_vel
                         } else {
                             drag_x_vel
                         };
-                        deck.scratch_velocity = combined.clamp(-8.0, 8.0);
-                    } else {
-                        deck.scratch_velocity = 0.0;
+                        deck.scratch_velocity = combined.clamp(-10.0, 10.0);
                     }
-                    *last_jog_angle = Some(cur_angle);
+                    _ => {
+                        // Outer Pitch-Bend Ring atau CDJ Mode
+                        deck.is_scratching = false;
+                        let bend_input = (d_angle / dt) * 0.035 + jog_resp.drag_delta().x * 0.004;
+                        deck.pitch_bend = bend_input.clamp(-0.14, 0.14);
+                    }
                 }
             } else {
-                // CDJ Pitch-Bend Mode
-                let bend = (jog_resp.drag_delta().x * 0.006).clamp(-0.12, 0.12);
-                deck.position = (deck.position + bend as f64 * 2000.0).max(0.0);
-            }
-        } else {
-            if deck.is_scratching {
-                deck.is_scratching = false;
-                deck.scratch_velocity = 0.0;
-                if deck.slip_mode {
-                    deck.position = deck.slip_position;
+                // Baru disentuh: jika TopPlatter & VINYL mode, tangan langsung menahan piringan (0.0)
+                if deck.jog_touch_zone == JogTouchZone::TopPlatter && deck.vinyl_mode {
+                    deck.is_scratching = true;
+                    deck.scratch_velocity = 0.0;
                 }
             }
-            *last_jog_angle = None;
+            *last_jog_angle = Some(cur_angle);
         }
-
-        let angle = if let Some(track) = &deck.track {
-            let secs = deck.position / track.sample_rate as f64;
-            (secs as f32 * 0.555 * TAU) % TAU
-        } else {
-            0.0
-        };
-
-        let p = ui.painter();
-        p.circle_filled(center, radius, Color32::from_rgb(18, 20, 26));
-        let ring_col = if deck.is_scratching {
-            Color32::WHITE
-        } else {
-            accent
-        };
-        p.circle_stroke(center, radius, Stroke::new(3.0_f32, Color32::from_rgb(68, 76, 90)));
-        p.circle_stroke(center, radius * 0.90, Stroke::new(2.4_f32, ring_col));
-
-        let marker_end = Pos2::new(
-            center.x + angle.cos() * (radius * 0.88),
-            center.y + angle.sin() * (radius * 0.88),
-        );
-        let marker_start = Pos2::new(
-            center.x + angle.cos() * (radius * 0.54),
-            center.y + angle.sin() * (radius * 0.54),
-        );
-        p.line_segment([marker_start, marker_end], Stroke::new(3.0_f32, Color32::WHITE));
-
-        // On-Jog HD LCD Display
-        let inner_r = radius * 0.53;
-        p.circle_filled(center, inner_r, Color32::from_rgb(9, 11, 15));
-        p.circle_stroke(center, inner_r, Stroke::new(1.5_f32, Color32::from_rgb(55, 62, 75)));
-
-        p.text(
-            Pos2::new(center.x, center.y - 12.0),
-            egui::Align2::CENTER_CENTER,
-            format!("{:.2}", eff_bpm),
-            egui::FontId::monospace(14.5),
-            Color32::WHITE,
-        );
-        p.text(
-            Pos2::new(center.x, center.y + 4.0),
-            egui::Align2::CENTER_CENTER,
-            format!("{:+.1}%", (deck.speed - 1.0) * 100.0),
-            egui::FontId::monospace(10.5),
-            accent,
-        );
-        p.text(
-            Pos2::new(center.x, center.y + 18.0),
-            egui::Align2::CENTER_CENTER,
-            format!(
-                "±{} {}",
-                (deck.tempo_range * 100.0).round() as u32,
-                if deck.master_tempo { "MT" } else { "" }
-            ),
-            egui::FontId::monospace(9.0),
-            Color32::from_rgb(255, 100, 100),
-        );
-
-        if is_left_deck {
-            render_pitch_fader(ui, deck, &mut res.changed);
+    } else {
+        if deck.jog_touch_zone != JogTouchZone::None {
+            if deck.is_scratching && deck.slip_mode {
+                deck.position = deck.slip_position;
+            }
+            deck.jog_touch_zone = JogTouchZone::None;
+            deck.is_scratching = false;
+            deck.scratch_velocity = 0.0;
+            deck.pitch_bend = 0.0;
         }
-    });
+        *last_jog_angle = None;
+    }
 
-    ui.add_space(2.0);
+    // Gambar Fisik Jog Wheel CDJ-3000
+    let p = ui.painter();
+    let angle = deck.platter_visual_angle;
 
-    // === CDJ-3000 TRANSPORT BUTTONS: CUE, PLAY/PAUSE, SEARCH << >> ===
+    // 1. Outer Pitch-Bend Ring + 24 Physical Grip Notches
+    p.circle_filled(center, outer_r, Color32::from_rgb(14, 16, 21));
+    let outer_ring_col = if deck.jog_touch_zone == JogTouchZone::OuterRing {
+        Color32::from_rgb(255, 193, 7)
+    } else {
+        Color32::from_rgb(58, 65, 78)
+    };
+    p.circle_stroke(center, outer_r, Stroke::new(2.5, outer_ring_col));
+
+    for i in 0..24 {
+        let a = angle + (i as f32 / 24.0) * TAU;
+        let p0 = Pos2::new(
+            center.x + a.cos() * (outer_r * 0.78),
+            center.y + a.sin() * (outer_r * 0.78),
+        );
+        let p1 = Pos2::new(
+            center.x + a.cos() * (outer_r * 0.96),
+            center.y + a.sin() * (outer_r * 0.96),
+        );
+        p.line_segment([p0, p1], Stroke::new(2.0, Color32::from_rgb(38, 43, 52)));
+    }
+
+    // 2. Capacitive Top Platter + Strobe Dots
+    p.circle_filled(center, top_platter_r, Color32::from_rgb(22, 25, 32));
+    let platter_ring_col = if deck.jog_touch_zone == JogTouchZone::TopPlatter {
+        Color32::WHITE
+    } else {
+        accent
+    };
+    p.circle_stroke(center, top_platter_r, Stroke::new(2.4, platter_ring_col));
+
+    // 36 Strobe Dots berputar di pinggir Top Platter
+    for i in 0..36 {
+        let a = angle * 1.5 + (i as f32 / 36.0) * TAU;
+        let dot_pos = Pos2::new(
+            center.x + a.cos() * (top_platter_r * 0.91),
+            center.y + a.sin() * (top_platter_r * 0.91),
+        );
+        p.circle_filled(dot_pos, 1.3, Color32::from_rgb(130, 145, 165));
+    }
+
+    // Penanda Rotasi Putih & Penanda Posisi Cue Oranye
+    let marker_start = Pos2::new(
+        center.x + angle.cos() * (lcd_r + 2.0),
+        center.y + angle.sin() * (lcd_r + 2.0),
+    );
+    let marker_end = Pos2::new(
+        center.x + angle.cos() * (top_platter_r * 0.86),
+        center.y + angle.sin() * (top_platter_r * 0.86),
+    );
+    p.line_segment([marker_start, marker_end], Stroke::new(3.0, Color32::WHITE));
+
+    if let Some(track) = &deck.track {
+        let cue_secs = deck.cue_position / track.sample_rate as f64;
+        let cue_ang = (cue_secs as f32 * 0.5555 * TAU).rem_euclid(TAU);
+        let c0 = Pos2::new(
+            center.x + cue_ang.cos() * (lcd_r + 2.0),
+            center.y + cue_ang.sin() * (lcd_r + 2.0),
+        );
+        let c1 = Pos2::new(
+            center.x + cue_ang.cos() * (top_platter_r * 0.72),
+            center.y + cue_ang.sin() * (top_platter_r * 0.72),
+        );
+        p.line_segment(
+            [c0, c1],
+            Stroke::new(2.2, Color32::from_rgb(255, 167, 38)),
+        );
+    }
+
+    // 3. On-Jog HD LCD Center Screen
+    p.circle_filled(center, lcd_r, Color32::from_rgb(8, 10, 14));
+    p.circle_stroke(center, lcd_r, Stroke::new(1.5, Color32::from_rgb(55, 62, 76)));
+
+    p.text(
+        Pos2::new(center.x, center.y - 12.0),
+        egui::Align2::CENTER_CENTER,
+        format!("{:.2}", eff_bpm),
+        egui::FontId::monospace(14.0),
+        Color32::WHITE,
+    );
+    p.text(
+        Pos2::new(center.x, center.y + 3.0),
+        egui::Align2::CENTER_CENTER,
+        format!("{:+.2}%", (deck.speed + deck.pitch_bend - 1.0) * 100.0),
+        egui::FontId::monospace(10.0),
+        accent,
+    );
+    p.text(
+        Pos2::new(center.x, center.y + 16.0),
+        egui::Align2::CENTER_CENTER,
+        format!(
+            "±{} {}",
+            (deck.tempo_range * 100.0).round() as u32,
+            if deck.master_tempo { "MT" } else { "" }
+        ),
+        egui::FontId::monospace(8.5),
+        Color32::from_rgb(255, 105, 105),
+    );
+
+    // === ROW 7: TRANSPORT (CUE, PLAY/PAUSE, TRACK & SEARCH, BEATGRID) ===
     ui.horizontal(|ui| {
         let cue_btn = egui::Button::new(
             egui::RichText::new("CUE")
                 .strong()
-                .size(13.0)
+                .size(12.5)
                 .color(Color32::BLACK),
         )
         .fill(Color32::from_rgb(255, 167, 38))
-        .min_size(Vec2::new(72.0, 28.0));
+        .min_size(Vec2::new(66.0, 26.0));
 
         if ui.add(cue_btn).clicked() {
             deck.trigger_cue();
@@ -1614,11 +1858,11 @@ fn render_cdj3000_player(
         let play_btn = egui::Button::new(
             egui::RichText::new(play_text)
                 .strong()
-                .size(13.0)
+                .size(12.5)
                 .color(Color32::BLACK),
         )
         .fill(play_bg)
-        .min_size(Vec2::new(92.0, 28.0));
+        .min_size(Vec2::new(82.0, 26.0));
 
         if ui.add(play_btn).clicked() && deck.track.is_some() {
             deck.is_playing = !deck.is_playing;
@@ -1636,10 +1880,10 @@ fn render_cdj3000_player(
             deck.beat_jump(8.0);
         }
         if ui.small_button("<G").clicked() {
-            deck.beat_offset_samples -= 500.0;
+            deck.beat_offset_samples -= 400.0;
         }
         if ui.small_button("G>").clicked() {
-            deck.beat_offset_samples += 500.0;
+            deck.beat_offset_samples += 400.0;
         }
     });
 
@@ -1647,7 +1891,8 @@ fn render_cdj3000_player(
 }
 
 fn render_pitch_fader(ui: &mut egui::Ui, deck: &mut DeckState, changed: &mut bool) {
-    ui.vertical(|ui| {
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
         let range_label = format!("±{}", (deck.tempo_range * 100.0).round() as u32);
         if ui.small_button(range_label).clicked() {
             deck.tempo_range = match (deck.tempo_range * 100.0).round() as u32 {
@@ -1663,6 +1908,8 @@ fn render_pitch_fader(ui: &mut egui::Ui, deck: &mut DeckState, changed: &mut boo
         }
         let min_s = 1.0 - deck.tempo_range;
         let max_s = 1.0 + deck.tempo_range;
+        let slider_h = (ui.available_height() - 24.0).max(65.0);
+        ui.spacing_mut().slider_width = slider_h;
         let (_, ch) = resettable_slider(ui, &mut deck.speed, min_s..=max_s, 1.0, true, false, None);
         if ch {
             *changed = true;
@@ -1674,7 +1921,6 @@ fn render_pitch_fader(ui: &mut egui::Ui, deck: &mut DeckState, changed: &mut boo
     });
 }
 
-/// DJM-A10 Flagship Club Mixer (4-Band EQ + Compressor + Sound Color FX + Master Isolator + Beat FX)
 #[allow(clippy::too_many_arguments)]
 fn render_djm_a10_mixer(
     ui: &mut egui::Ui,
@@ -1687,12 +1933,14 @@ fn render_djm_a10_mixer(
     tap_times_fx: &mut Vec<Instant>,
     status_dirty: &mut bool,
 ) {
-    // Mixer Header: DJM-A10 + EQ Mode Switches (4B/3B, EQ/ISO, XF Curve)
+    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+
+    // Mixer Top Bar
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new("DJM-A10")
                 .strong()
-                .size(11.5)
+                .size(11.0)
                 .color(Color32::from_rgb(255, 193, 7)),
         );
         if ui
@@ -1719,21 +1967,49 @@ fn render_djm_a10_mixer(
         }
     });
 
-    // Main 3-Column Mixer Body: [CH 1] | [COLOR FX & MASTER ISO] | [CH 2]
-    ui.columns(3, |mcols| {
+    // Explicit 3-Column Strip Rects inside Mixer: [CH 1] | [FX & MST ISO] | [CH 2]
+    let strips_h = (ui.available_height() - 122.0).max(230.0);
+    let (strips_rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), strips_h), Sense::hover());
+
+    let col_gap = 3.0;
+    let ch_w = ((strips_rect.width() - col_gap * 2.0) * 0.33).max(88.0);
+    let mid_w = (strips_rect.width() - ch_w * 2.0 - col_gap * 2.0).max(94.0);
+
+    let r_ch1 = Rect::from_min_size(strips_rect.min, Vec2::new(ch_w, strips_h));
+    let r_mid = Rect::from_min_size(
+        Pos2::new(r_ch1.right() + col_gap, strips_rect.top()),
+        Vec2::new(mid_w, strips_h),
+    );
+    let r_ch2 = Rect::from_min_size(
+        Pos2::new(r_mid.right() + col_gap, strips_rect.top()),
+        Vec2::new(ch_w, strips_h),
+    );
+
+    let p = ui.painter();
+    p.rect_filled(r_ch1, 3.0, Color32::from_rgb(22, 26, 33));
+    p.rect_filled(r_mid, 3.0, Color32::from_rgb(20, 23, 30));
+    p.rect_filled(r_ch2, 3.0, Color32::from_rgb(22, 26, 33));
+
+    ui.allocate_ui_at_rect(r_ch1.shrink(3.0), |ui| {
+        ui.set_clip_rect(r_ch1);
         render_djm_a10_channel(
-            &mut mcols[0],
+            ui,
             "CH 1",
             Color32::from_rgb(0, 212, 255),
             &mut mixer.deck_a,
+            &mut mixer.cue_a,
             mixer.four_band_mode,
         );
+    });
 
-        // Center Column: Sound Color FX Selector + Parameter + 3-Band Master Isolator
-        mcols[1].vertical_centered(|ui| {
+    ui.allocate_ui_at_rect(r_mid.shrink(3.0), |ui| {
+        ui.set_clip_rect(r_mid);
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(
                 egui::RichText::new("COLOR FX")
-                    .size(9.0)
+                    .size(8.5)
                     .strong()
                     .color(Color32::from_rgb(0, 229, 255)),
             );
@@ -1741,16 +2017,16 @@ fn render_djm_a10_mixer(
                 let active = mixer.color_fx_type == fx;
                 let btn = egui::Button::new(
                     egui::RichText::new(fx.label())
-                        .size(8.5)
+                        .size(8.0)
                         .strong()
                         .color(if active { Color32::BLACK } else { Color32::LIGHT_GRAY }),
                 )
                 .fill(if active {
                     Color32::from_rgb(0, 229, 255)
                 } else {
-                    Color32::from_rgb(26, 30, 38)
+                    Color32::from_rgb(28, 32, 40)
                 })
-                .min_size(Vec2::new(72.0, 15.0));
+                .min_size(Vec2::new(mid_w - 10.0, 14.0));
                 if ui.add(btn).clicked() {
                     mixer.color_fx_type = fx;
                 }
@@ -1763,16 +2039,30 @@ fn render_djm_a10_mixer(
                 0.0..=1.0,
                 0.5,
                 Color32::from_rgb(0, 229, 255),
-                24.0,
+                20.0,
             );
 
-            ui.separator();
-            ui.label(
-                egui::RichText::new("MST ISO")
-                    .size(8.5)
-                    .strong()
-                    .color(Color32::from_rgb(255, 193, 7)),
-            );
+            ui.horizontal(|ui| {
+                let iso_btn = egui::Button::new(
+                    egui::RichText::new("MST ISO")
+                        .size(8.0)
+                        .strong()
+                        .color(if mixer.master_iso_on {
+                            Color32::BLACK
+                        } else {
+                            Color32::GRAY
+                        }),
+                )
+                .fill(if mixer.master_iso_on {
+                    Color32::from_rgb(255, 193, 7)
+                } else {
+                    Color32::from_rgb(28, 32, 40)
+                });
+                if ui.add(iso_btn).clicked() {
+                    mixer.master_iso_on = !mixer.master_iso_on;
+                }
+            });
+
             ui.horizontal(|ui| {
                 render_rotary_knob(
                     ui,
@@ -1781,7 +2071,7 @@ fn render_djm_a10_mixer(
                     0.0..=1.6,
                     1.0,
                     Color32::from_rgb(255, 193, 7),
-                    20.0,
+                    19.0,
                 );
                 render_rotary_knob(
                     ui,
@@ -1790,7 +2080,7 @@ fn render_djm_a10_mixer(
                     0.0..=1.6,
                     1.0,
                     Color32::from_rgb(255, 193, 7),
-                    20.0,
+                    19.0,
                 );
                 render_rotary_knob(
                     ui,
@@ -1799,21 +2089,32 @@ fn render_djm_a10_mixer(
                     0.0..=1.6,
                     1.0,
                     Color32::from_rgb(255, 193, 7),
-                    20.0,
+                    19.0,
                 );
             });
-        });
 
+            // Stereo Master LED Level Meter (L / R)
+            let meter_h = (ui.available_height() - 4.0).clamp(24.0, 62.0);
+            ui.horizontal(|ui| {
+                draw_led_meter(ui, mixer.master_peak_l, 7.0, meter_h);
+                draw_led_meter(ui, mixer.master_peak_r, 7.0, meter_h);
+            });
+        });
+    });
+
+    ui.allocate_ui_at_rect(r_ch2.shrink(3.0), |ui| {
+        ui.set_clip_rect(r_ch2);
         render_djm_a10_channel(
-            &mut mcols[2],
+            ui,
             "CH 2",
             Color32::from_rgb(255, 82, 82),
             &mut mixer.deck_b,
+            &mut mixer.cue_b,
             mixer.four_band_mode,
         );
     });
 
-    // Crossfader + Master LED Meter
+    // Crossfader
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new("1")
@@ -1821,7 +2122,7 @@ fn render_djm_a10_mixer(
                 .strong()
                 .size(10.0),
         );
-        ui.spacing_mut().slider_width = 165.0;
+        ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(80.0);
         resettable_slider(ui, &mut mixer.crossfader, -1.0..=1.0, 0.0, false, false, None);
         ui.label(
             egui::RichText::new("2")
@@ -1834,14 +2135,12 @@ fn render_djm_a10_mixer(
         }
     });
 
-    ui.separator();
-
-    // === DJM-A10 BEAT FX UNIT (X-PAD + FX FREQUENCY ISOLATOR LOW/MID/HI) ===
+    // DJM-A10 Beat FX + Frequency Isolator (LOW/MID/HI) + X-PAD
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new("BEAT FX")
                 .strong()
-                .size(10.0)
+                .size(9.5)
                 .color(Color32::from_rgb(255, 193, 7)),
         );
         if ui
@@ -1849,7 +2148,7 @@ fn render_djm_a10_mixer(
                 egui::Button::new(
                     egui::RichText::new(mixer.beat_fx.fx_type.label())
                         .strong()
-                        .size(9.5)
+                        .size(9.0)
                         .color(Color32::WHITE),
                 )
                 .fill(Color32::from_rgb(34, 38, 48)),
@@ -1869,7 +2168,7 @@ fn render_djm_a10_mixer(
                 .add(
                     egui::Button::new(
                         egui::RichText::new(target.label())
-                            .size(9.0)
+                            .size(8.5)
                             .color(if active { Color32::BLACK } else { Color32::GRAY }),
                     )
                     .fill(if active {
@@ -1884,7 +2183,6 @@ fn render_djm_a10_mixer(
             }
         }
 
-        // FX Frequency Isolator (LOW / MID / HI)
         for (lbl, flag) in [
             ("L", &mut mixer.beat_fx.freq_low),
             ("M", &mut mixer.beat_fx.freq_mid),
@@ -1894,7 +2192,7 @@ fn render_djm_a10_mixer(
                 .add(
                     egui::Button::new(
                         egui::RichText::new(lbl)
-                            .size(9.0)
+                            .size(8.5)
                             .strong()
                             .color(if *flag { Color32::BLACK } else { Color32::GRAY }),
                     )
@@ -1911,9 +2209,10 @@ fn render_djm_a10_mixer(
         }
     });
 
-    // X-PAD Beat Division Touch Strip + Depth + FX ON/OFF
+    // Interactive X-PAD Touch Strip + Depth + ON/OFF
     ui.horizontal(|ui| {
         for &(label, div) in &[
+            ("1/8", 0.125),
             ("1/4", 0.25),
             ("1/2", 0.5),
             ("1", 1.0),
@@ -1921,21 +2220,18 @@ fn render_djm_a10_mixer(
             ("4", 4.0),
         ] {
             let active = (mixer.beat_fx.beat_div - div).abs() < 0.01;
-            if ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new(label)
-                            .size(9.0)
-                            .color(if active { Color32::BLACK } else { Color32::LIGHT_GRAY }),
-                    )
-                    .fill(if active {
-                        Color32::from_rgb(0, 212, 255)
-                    } else {
-                        Color32::from_rgb(28, 32, 40)
-                    }),
-                )
-                .clicked()
-            {
+            let btn = egui::Button::new(
+                egui::RichText::new(label)
+                    .size(8.5)
+                    .color(if active { Color32::BLACK } else { Color32::LIGHT_GRAY }),
+            )
+            .fill(if active {
+                Color32::from_rgb(0, 212, 255)
+            } else {
+                Color32::from_rgb(28, 32, 40)
+            });
+            let resp = ui.add(btn);
+            if resp.clicked() || (resp.hovered() && ui.input(|i| i.pointer.primary_down())) {
                 mixer.beat_fx.beat_div = div;
             }
         }
@@ -1948,25 +2244,15 @@ fn render_djm_a10_mixer(
                 }
             }
             tap_times_fx.push(now);
-            if tap_times_fx.len() >= 2 {
-                let span = tap_times_fx
-                    .last()
-                    .unwrap()
-                    .duration_since(*tap_times_fx.first().unwrap())
-                    .as_secs_f32();
-                if span > 0.15 {
-                    mixer.beat_fx.beat_div = 0.5;
-                }
-            }
         }
 
-        ui.spacing_mut().slider_width = 58.0;
+        ui.spacing_mut().slider_width = 48.0;
         resettable_slider(ui, &mut mixer.beat_fx.depth, 0.0..=1.0, 0.0, false, false, None);
 
         let on_btn = egui::Button::new(
-            egui::RichText::new(if mixer.beat_fx.enabled { "FX ON" } else { "OFF" })
+            egui::RichText::new(if mixer.beat_fx.enabled { "ON" } else { "OFF" })
                 .strong()
-                .size(9.5)
+                .size(9.0)
                 .color(if mixer.beat_fx.enabled {
                     Color32::BLACK
                 } else {
@@ -1983,19 +2269,17 @@ fn render_djm_a10_mixer(
         }
     });
 
-    ui.separator();
-
-    // Compact Online B2B Booth
+    // Online B2B Booth
     ui.horizontal(|ui| {
         let (dot, col) = if partner.is_playing {
             ("● LIVE", Color32::from_rgb(0, 230, 118))
         } else {
             ("○ B2B", Color32::GRAY)
         };
-        ui.label(egui::RichText::new(dot).color(col).strong().size(9.5));
+        ui.label(egui::RichText::new(dot).color(col).strong().size(9.0));
         ui.label(
             egui::RichText::new(format!("{} ({:.1})", partner.name, partner.bpm))
-                .size(9.5)
+                .size(9.0)
                 .color(Color32::LIGHT_GRAY),
         );
         if ui.small_button("SYNC B2B").clicked() && partner.bpm > 0.0 {
@@ -2016,7 +2300,7 @@ fn render_djm_a10_mixer(
     ui.horizontal(|ui| {
         let resp = ui.add(
             egui::TextEdit::singleline(chat_input)
-                .desired_width(ui.available_width() - 46.0)
+                .desired_width((ui.available_width() - 44.0).max(60.0))
                 .hint_text("Booth chat..."),
         );
         let send_clicked = ui.small_button("Kirim").clicked();
@@ -2035,25 +2319,81 @@ fn render_djm_a10_mixer(
     });
 }
 
+fn draw_led_meter(ui: &mut egui::Ui, peak: f32, w: f32, h: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 2.0, Color32::from_rgb(10, 12, 16));
+    let segs = 12;
+    let seg_h = (h / segs as f32) - 1.0;
+    let active_segs = (peak.clamp(0.0, 1.0) * segs as f32).round() as usize;
+    for s in 0..segs {
+        let y = rect.bottom() - (s + 1) as f32 * (seg_h + 1.0);
+        let col = if s >= active_segs {
+            Color32::from_rgb(26, 30, 38)
+        } else if s >= 10 {
+            Color32::from_rgb(255, 50, 50)
+        } else if s >= 7 {
+            Color32::from_rgb(255, 193, 7)
+        } else {
+            Color32::from_rgb(0, 230, 118)
+        };
+        p.rect_filled(
+            Rect::from_min_size(Pos2::new(rect.left() + 1.0, y), Vec2::new(w - 2.0, seg_h)),
+            1.0,
+            col,
+        );
+    }
+}
+
 fn render_djm_a10_channel(
     ui: &mut egui::Ui,
     name: &str,
     accent: Color32,
     deck: &mut DeckState,
+    cue_active: &mut bool,
     four_band_mode: bool,
 ) {
     ui.vertical_centered(|ui| {
-        ui.label(egui::RichText::new(name).strong().size(10.5).color(accent));
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(egui::RichText::new(name).strong().size(10.0).color(accent));
 
-        render_rotary_knob(ui, "TRIM", &mut deck.trim, 0.2..=1.8, 1.0, accent, 22.0);
-        render_rotary_knob(ui, "HI", &mut deck.eq_high, 0.0..=2.0, 1.0, accent, 22.0);
-        if four_band_mode {
-            render_rotary_knob(ui, "HI-MID", &mut deck.eq_hi_mid, 0.0..=2.0, 1.0, accent, 22.0);
-            render_rotary_knob(ui, "LO-MID", &mut deck.eq_low_mid, 0.0..=2.0, 1.0, accent, 22.0);
-        } else {
-            render_rotary_knob(ui, "MID", &mut deck.eq_low_mid, 0.0..=2.0, 1.0, accent, 22.0);
-        }
-        render_rotary_knob(ui, "LOW", &mut deck.eq_low, 0.0..=2.0, 1.0, accent, 22.0);
+        render_rotary_knob(ui, "TRIM", &mut deck.trim, 0.2..=1.8, 1.0, accent, 20.0);
+
+        ui.horizontal(|ui| {
+            render_rotary_knob(ui, "HI", &mut deck.eq_high, 0.0..=2.0, 1.0, accent, 20.0);
+            if four_band_mode {
+                render_rotary_knob(ui, "HI-M", &mut deck.eq_hi_mid, 0.0..=2.0, 1.0, accent, 20.0);
+            }
+        });
+
+        ui.horizontal(|ui| {
+            let mid_lbl = if four_band_mode { "LO-M" } else { "MID" };
+            render_rotary_knob(ui, mid_lbl, &mut deck.eq_low_mid, 0.0..=2.0, 1.0, accent, 20.0);
+            render_rotary_knob(ui, "LOW", &mut deck.eq_low, 0.0..=2.0, 1.0, accent, 20.0);
+        });
+
+        // EQ Kill Micro-Buttons (HI / MID / LOW)
+        ui.horizontal(|ui| {
+            for (lbl, flag) in [
+                ("KH", &mut deck.kill_hi),
+                ("KM", &mut deck.kill_mid),
+                ("KL", &mut deck.kill_low),
+            ] {
+                let btn = egui::Button::new(
+                    egui::RichText::new(lbl)
+                        .size(7.5)
+                        .color(if *flag { Color32::WHITE } else { Color32::GRAY }),
+                )
+                .fill(if *flag {
+                    Color32::from_rgb(220, 38, 38)
+                } else {
+                    Color32::from_rgb(28, 32, 40)
+                });
+                if ui.add(btn).clicked() {
+                    *flag = !*flag;
+                }
+            }
+        });
 
         ui.horizontal(|ui| {
             render_rotary_knob(
@@ -2063,7 +2403,7 @@ fn render_djm_a10_channel(
                 0.0..=1.0,
                 0.0,
                 Color32::from_rgb(255, 193, 7),
-                20.0,
+                19.0,
             );
             render_rotary_knob(
                 ui,
@@ -2072,37 +2412,36 @@ fn render_djm_a10_channel(
                 -1.0..=1.0,
                 0.0,
                 Color32::from_rgb(0, 229, 255),
-                20.0,
+                19.0,
             );
         });
 
-        // Channel Fader + 15-Segment LED Level Meter
-        ui.horizontal(|ui| {
-            resettable_slider(ui, &mut deck.volume, 0.0..=1.0, 0.85, true, false, None);
-            let h = 54.0;
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(7.0, h), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(rect, 2.0, Color32::from_rgb(12, 14, 18));
-            let segs = 12;
-            let seg_h = (h / segs as f32) - 1.0;
-            let active_segs = (deck.channel_peak.clamp(0.0, 1.0) * segs as f32).round() as usize;
-            for s in 0..segs {
-                let y = rect.bottom() - (s + 1) as f32 * (seg_h + 1.0);
-                let col = if s >= active_segs {
-                    Color32::from_rgb(26, 30, 38)
-                } else if s >= 10 {
-                    Color32::from_rgb(255, 50, 50)
-                } else if s >= 7 {
-                    Color32::from_rgb(255, 193, 7)
+        // Headphone CUE Button
+        let cue_btn = egui::Button::new(
+            egui::RichText::new("CUE")
+                .strong()
+                .size(8.5)
+                .color(if *cue_active {
+                    Color32::BLACK
                 } else {
-                    Color32::from_rgb(0, 230, 118)
-                };
-                p.rect_filled(
-                    Rect::from_min_size(Pos2::new(rect.left() + 1.0, y), Vec2::new(5.0, seg_h)),
-                    1.0,
-                    col,
-                );
-            }
+                    Color32::LIGHT_GRAY
+                }),
+        )
+        .fill(if *cue_active {
+            Color32::from_rgb(255, 167, 38)
+        } else {
+            Color32::from_rgb(30, 34, 42)
+        });
+        if ui.add(cue_btn).clicked() {
+            *cue_active = !*cue_active;
+        }
+
+        // Channel Fader + 12-Segment LED Peak Meter
+        let fader_h = (ui.available_height() - 4.0).clamp(36.0, 68.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = fader_h;
+            resettable_slider(ui, &mut deck.volume, 0.0..=1.0, 0.85, true, false, None);
+            draw_led_meter(ui, deck.channel_peak, 7.0, fader_h);
         });
     });
 }

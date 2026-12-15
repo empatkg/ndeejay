@@ -1,7 +1,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample, Stream};
 use std::collections::VecDeque;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 use std::fs::File;
 use std::path::Path;
 use std::sync::mpsc::Sender;
@@ -24,7 +24,14 @@ pub struct TrackData {
     pub base_bpm: f32,
     pub first_beat_sample: f64,
     pub camelot_key: String,
-    pub pitch_class: u8, // 0..11 (C..B)
+    pub pitch_class: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JogTouchZone {
+    None,
+    TopPlatter,
+    OuterRing,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,7 +150,6 @@ pub struct BeatFxUnit {
     pub target: FxTarget,
     pub beat_div: f32,
     pub depth: f32,
-    // DJM-A9 / V10 FX Frequency Isolator
     pub freq_low: bool,
     pub freq_mid: bool,
     pub freq_hi: bool,
@@ -157,7 +163,7 @@ impl BeatFxUnit {
             target: FxTarget::Master,
             beat_div: 0.5,
             depth: 0.5,
-            freq_low: false, // Default: Low bebas FX agar bass tetap bersih
+            freq_low: false,
             freq_mid: true,
             freq_hi: true,
         }
@@ -175,7 +181,6 @@ struct BeatFxProcessor {
     comb_idx: [usize; 4],
     ap_bufs: [Vec<[f32; 2]>; 2],
     ap_idx: [usize; 2],
-    // 3-band splitter untuk FX Frequency Isolator
     lp_l: f32,
     lp_r: f32,
     hp_l: f32,
@@ -222,7 +227,6 @@ impl BeatFxProcessor {
     }
 
     fn process(&mut self, input: [f32; 2], unit: &BeatFxUnit, bpm: f32, sr: f32) -> [f32; 2] {
-        // Split 3 band untuk FX Frequency Isolator (LOW / MID / HI)
         let alpha_low = (TAU * 250.0 / sr).clamp(0.001, 0.99);
         let alpha_high = (TAU * 2500.0 / sr).clamp(0.001, 0.99);
 
@@ -285,7 +289,7 @@ impl BeatFxProcessor {
                 let fb = match unit.fx_type {
                     BeatFxType::Delay => 0.28,
                     BeatFxType::Echo => 0.50,
-                    _ => 0.68, // Spiral
+                    _ => 0.68,
                 };
                 let delay_l = beat_samples;
                 let delay_r = if unit.fx_type == BeatFxType::Spiral {
@@ -418,7 +422,6 @@ impl BeatFxProcessor {
     }
 }
 
-/// DJM-V10 Style 4-Band EQ & Isolator (LOW, LOW-MID, HI-MID, HI)
 pub struct FourBandEq {
     lp_low_l: f32,
     lp_low_r: f32,
@@ -494,7 +497,6 @@ impl FourBandEq {
     }
 }
 
-/// Per-Channel Sound Color FX Processor (FILTER, SPACE, DUB ECHO, SWEEP, NOISE, CRUSH)
 pub struct ColorFxProcessor {
     z1_l: f32,
     z2_l: f32,
@@ -550,7 +552,7 @@ impl ColorFxProcessor {
                 let w0 = TAU * cutoff / sr;
                 let cos_w0 = w0.cos();
                 let sin_w0 = w0.sin();
-                let q = 0.8 + p * 3.2; // Parameter knob controls resonance
+                let q = 0.8 + p * 3.2;
                 let alpha = sin_w0 / (2.0 * q);
                 let a0 = 1.0 + alpha;
 
@@ -625,7 +627,6 @@ impl ColorFxProcessor {
                     .wrapping_mul(1_664_525)
                     .wrapping_add(1_013_904_223);
                 let white = ((self.noise_seed >> 9) as f32 / (1u32 << 23) as f32) * 2.0 - 1.0;
-                // Filter white noise dengan knob sweep
                 let alpha = (0.02 + amount * 0.65).clamp(0.01, 0.9);
                 self.z1_l += alpha * (white - self.z1_l);
                 let n_gain = amount * (0.12 + p * 0.38);
@@ -660,13 +661,16 @@ pub struct DeckState {
     pub slip_position: f64,
     pub cue_position: f64,
     pub hot_cues: [Option<f64>; 8],
+    pub memory_cues: Vec<f64>,
 
-    // CDJ-3000 Modes
+    // CDJ-3000 Modes & Quantize
+    pub quantize: bool,
     pub master_tempo: bool,
     pub slip_mode: bool,
     pub vinyl_mode: bool,
-    pub vinyl_release_sec: f32,
-    pub key_shift: i32, // -6 .. +6 semitones
+    pub jog_feel: f32,          // 0.0 = Light (long backspin), 1.0 = Heavy
+    pub vinyl_release_sec: f32, // 0.01..1.5s Brake/Release time
+    pub key_shift: i32,
 
     // Loop State
     pub loop_active: bool,
@@ -680,21 +684,27 @@ pub struct DeckState {
     pub speed: f32,
     pub tempo_range: f32,
 
-    // DJM-A10 Channel Strip (4-Band EQ + Compressor + Color FX)
+    // DJM-A10 Channel Strip
     pub trim: f32,
     pub volume: f32,
     pub eq_low: f32,
     pub eq_low_mid: f32,
     pub eq_hi_mid: f32,
     pub eq_high: f32,
+    pub kill_low: bool,
+    pub kill_mid: bool,
+    pub kill_hi: bool,
     pub compressor: f32,
     pub color_fx: f32,
     pub channel_peak: f32,
 
-    // Scratching Physics
+    // Dual-Zone Jog Wheel Physics
+    pub jog_touch_zone: JogTouchZone,
     pub is_scratching: bool,
     pub scratch_velocity: f32,
-    smoothed_scratch_vel: f32,
+    pub pitch_bend: f32,
+    pub platter_velocity: f32,
+    pub platter_visual_angle: f32,
     grain_phase: f32,
     comp_env: f32,
 
@@ -711,10 +721,13 @@ impl DeckState {
             slip_position: 0.0,
             cue_position: 0.0,
             hot_cues: [None; 8],
+            memory_cues: Vec::new(),
+            quantize: true,
             master_tempo: true,
             slip_mode: false,
             vinyl_mode: true,
-            vinyl_release_sec: 0.12,
+            jog_feel: 0.25,
+            vinyl_release_sec: 0.25,
             key_shift: 0,
             loop_active: false,
             loop_start: 0.0,
@@ -730,12 +743,18 @@ impl DeckState {
             eq_low_mid: 1.0,
             eq_hi_mid: 1.0,
             eq_high: 1.0,
+            kill_low: false,
+            kill_mid: false,
+            kill_hi: false,
             compressor: 0.0,
             color_fx: 0.0,
             channel_peak: 0.0,
+            jog_touch_zone: JogTouchZone::None,
             is_scratching: false,
             scratch_velocity: 0.0,
-            smoothed_scratch_vel: 0.0,
+            pitch_bend: 0.0,
+            platter_velocity: 0.0,
+            platter_visual_angle: 0.0,
             grain_phase: 0.0,
             comp_env: 0.0,
             eq_4band: FourBandEq::new(),
@@ -752,14 +771,18 @@ impl DeckState {
         self.slip_position = 0.0;
         self.cue_position = 0.0;
         self.hot_cues = [None; 8];
+        self.memory_cues.clear();
         self.key_shift = 0;
         self.loop_active = false;
         self.loop_start = 0.0;
         self.loop_end = 0.0;
         self.channel_peak = 0.0;
+        self.jog_touch_zone = JogTouchZone::None;
         self.is_scratching = false;
         self.scratch_velocity = 0.0;
-        self.smoothed_scratch_vel = 0.0;
+        self.pitch_bend = 0.0;
+        self.platter_velocity = 0.0;
+        self.platter_visual_angle = 0.0;
         self.grain_phase = 0.0;
         self.comp_env = 0.0;
         self.eq_4band = FourBandEq::new();
@@ -768,7 +791,7 @@ impl DeckState {
 
     pub fn effective_bpm(&self) -> f32 {
         if self.track.is_some() {
-            self.manual_bpm * self.speed
+            self.manual_bpm * (self.speed + self.pitch_bend)
         } else {
             0.0
         }
@@ -794,13 +817,64 @@ impl DeckState {
         (60.0 / bpm) * track.sample_rate as f64
     }
 
+    pub fn snap_to_grid(&self, pos: f64) -> f64 {
+        if !self.quantize {
+            return pos;
+        }
+        let spb = self.samples_per_beat();
+        let grid_step = spb * 0.25; // 1/4 beat quantize resolution
+        let rel = pos - self.beat_offset_samples;
+        let snapped = (rel / grid_step).round() * grid_step + self.beat_offset_samples;
+        snapped.max(0.0)
+    }
+
     pub fn trigger_cue(&mut self) {
         if self.is_playing {
             self.is_playing = false;
+            self.platter_velocity = 0.0;
             self.position = self.cue_position;
             self.slip_position = self.cue_position;
         } else {
-            self.cue_position = self.position;
+            let snapped = self.snap_to_grid(self.position);
+            self.position = snapped;
+            self.cue_position = snapped;
+        }
+    }
+
+    pub fn store_memory_cue(&mut self) {
+        let Some(track) = &self.track else {
+            return;
+        };
+        let max_len = (track.samples.len().saturating_sub(1)) as f64;
+        let pos = self.snap_to_grid(self.position).clamp(0.0, max_len);
+        if !self.memory_cues.iter().any(|&c| (c - pos).abs() < 400.0) {
+            self.memory_cues.push(pos);
+            self.memory_cues
+                .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        }
+    }
+
+    pub fn jump_memory_cue(&mut self, forward: bool) {
+        if self.memory_cues.is_empty() {
+            return;
+        }
+        let target = if forward {
+            self.memory_cues
+                .iter()
+                .copied()
+                .find(|&c| c > self.position + 1500.0)
+                .unwrap_or(self.memory_cues[0])
+        } else {
+            self.memory_cues
+                .iter()
+                .rev()
+                .copied()
+                .find(|&c| c < self.position - 1500.0)
+                .unwrap_or(*self.memory_cues.last().unwrap())
+        };
+        self.position = target;
+        if !self.slip_mode {
+            self.slip_position = target;
         }
     }
 
@@ -822,7 +896,9 @@ impl DeckState {
                 self.slip_position = clamped;
             }
         } else {
-            self.hot_cues[idx] = Some(self.position);
+            let max_len = (track.samples.len().saturating_sub(1)) as f64;
+            let snapped = self.snap_to_grid(self.position).clamp(0.0, max_len);
+            self.hot_cues[idx] = Some(snapped);
         }
     }
 
@@ -833,9 +909,10 @@ impl DeckState {
         let spb = self.samples_per_beat();
         let len = spb * beats as f64;
         let max_len = (track.samples.len().saturating_sub(1)) as f64;
+        let start = self.snap_to_grid(self.position).clamp(0.0, max_len);
         self.loop_beats = beats;
-        self.loop_start = self.position;
-        self.loop_end = (self.position + len).min(max_len);
+        self.loop_start = start;
+        self.loop_end = (start + len).min(max_len);
         self.loop_active = self.loop_end > self.loop_start + 100.0;
     }
 
@@ -932,31 +1009,44 @@ impl DeckState {
             self.slip_position = self.position;
         }
 
-        // Vinyl brake / start inertia berdasarkan vinyl_release_sec
-        let target_vel = if self.is_scratching {
-            self.scratch_velocity
-        } else if self.is_playing {
-            self.speed
+        // === REALISTIC CDJ-3000 PLATTER INERTIA, BACKSPIN & VINYL BRAKE ===
+        let holding_vinyl = self.is_scratching && self.vinyl_mode;
+        if holding_vinyl {
+            // Tangan menyentuh top platter: respons scratch langsung & presisi
+            self.platter_velocity += 0.25 * (self.scratch_velocity - self.platter_velocity);
         } else {
-            0.0
-        };
-        let release_samples = (self.vinyl_release_sec.clamp(0.01, 1.5) * output_sr).max(64.0);
-        let smooth_coeff = if self.is_scratching {
-            0.02
-        } else {
-            (4.0 / release_samples).clamp(0.0005, 0.05)
-        };
-        self.smoothed_scratch_vel += smooth_coeff * (target_vel - self.smoothed_scratch_vel);
+            let target_vel = if self.is_playing {
+                self.speed + self.pitch_bend
+            } else {
+                0.0
+            };
 
-        let active_rate = self.smoothed_scratch_vel;
-        if active_rate.abs() < 0.004 && !self.is_playing {
+            // Jog Feel (0.0=Light -> koefisien inersia panjang, 1.0=Heavy -> cepat kembali)
+            let feel_mult = 1.65 - 0.95 * self.jog_feel.clamp(0.0, 1.0);
+            let time_const = if self.is_playing {
+                (self.vinyl_release_sec.max(0.02) * feel_mult).clamp(0.02, 2.2)
+            } else {
+                self.vinyl_release_sec.clamp(0.008, 1.8)
+            };
+            let coeff = (1.0 / (time_const * output_sr)).clamp(0.00008, 0.08);
+            self.platter_velocity += coeff * (target_vel - self.platter_velocity);
+        }
+
+        let active_rate = self.platter_velocity;
+
+        // Perbarui sudut visual platter (33 1/3 RPM = 0.5555 rot/sec)
+        self.platter_visual_angle =
+            (self.platter_visual_angle + (active_rate * 0.5555 * TAU) / output_sr).rem_euclid(TAU);
+
+        if active_rate.abs() < 0.003 && !self.is_playing && !holding_vinyl {
+            self.platter_velocity = 0.0;
             return [0.0, 0.0];
         }
-        if active_rate.abs() < 0.004 {
+        if active_rate.abs() < 0.003 {
             return [0.0, 0.0];
         }
 
-        if !self.is_scratching
+        if !holding_vinyl
             && self.loop_active
             && self.loop_end > self.loop_start + 100.0
             && self.position >= self.loop_end
@@ -965,9 +1055,8 @@ impl DeckState {
             self.position = self.loop_start + ((self.position - self.loop_end) % loop_len);
         }
 
-        // Master Tempo (MT) & Key Shift Dual-Grain OLA Pitch Shifter
         let semitone_ratio = 2.0_f32.powf(self.key_shift as f32 / 12.0);
-        let pitch_ratio = if self.is_scratching {
+        let pitch_ratio = if holding_vinyl || (active_rate - (self.speed + self.pitch_bend)).abs() > 0.25 {
             active_rate
         } else if self.master_tempo {
             semitone_ratio
@@ -975,7 +1064,7 @@ impl DeckState {
             active_rate * semitone_ratio
         };
 
-        let use_grain = !self.is_scratching && (pitch_ratio - active_rate).abs() > 0.003;
+        let use_grain = !holding_vinyl && (pitch_ratio - active_rate).abs() > 0.003;
         let raw_stereo = if !use_grain {
             Self::sample_interp(&track.samples, self.position)
         } else {
@@ -1001,20 +1090,22 @@ impl DeckState {
 
         if self.position < 0.0 {
             self.position = 0.0;
+            if !holding_vinyl && self.platter_velocity < 0.0 {
+                self.platter_velocity = 0.0;
+            }
         } else if self.position >= max_idx as f64 {
-            if self.is_scratching {
+            if holding_vinyl {
                 self.position = max_idx as f64;
             } else {
                 self.is_playing = false;
                 self.position = 0.0;
                 self.slip_position = 0.0;
-                self.smoothed_scratch_vel = 0.0;
+                self.platter_velocity = 0.0;
             }
         }
 
         let mut sig = [raw_stereo[0] * self.trim, raw_stereo[1] * self.trim];
 
-        // DJM-V10 Style Channel Compressor (upward punch + soft peak control)
         if self.compressor > 0.01 {
             let level = sig[0].abs().max(sig[1].abs());
             self.comp_env = self.comp_env * 0.992 + level * 0.008;
@@ -1023,17 +1114,21 @@ impl DeckState {
             sig[1] = (sig[1] * boost).tanh();
         }
 
-        // 4-Band atau 3-Band EQ / Isolator
-        let (lm, hm) = if four_band_mode {
-            (self.eq_low_mid, self.eq_hi_mid)
+        let g_low = if self.kill_low { 0.0 } else { self.eq_low };
+        let g_lmid = if self.kill_mid { 0.0 } else { self.eq_low_mid };
+        let g_hmid = if self.kill_mid {
+            0.0
+        } else if four_band_mode {
+            self.eq_hi_mid
         } else {
-            (self.eq_low_mid, self.eq_low_mid)
+            self.eq_low_mid
         };
+        let g_hi = if self.kill_hi { 0.0 } else { self.eq_high };
+
         let eq_out = self
             .eq_4band
-            .process(sig, self.eq_low, lm, hm, self.eq_high, isolator_mode, output_sr);
+            .process(sig, g_low, g_lmid, g_hmid, g_hi, isolator_mode, output_sr);
 
-        // Sound Color FX per Channel
         let bpm = self.effective_bpm().max(70.0);
         let fx_out =
             self.color_proc
@@ -1046,6 +1141,7 @@ impl DeckState {
 pub struct MixerState {
     pub deck_a: DeckState,
     pub deck_b: DeckState,
+    pub master_deck_is_b: bool,
 
     // DJM-A10 EQ & Sound Color FX
     pub four_band_mode: bool,
@@ -1057,17 +1153,20 @@ pub struct MixerState {
     pub beat_fx: BeatFxUnit,
 
     // DJM-V10 3-Band Master Isolator
+    pub master_iso_on: bool,
     pub master_iso_low: f32,
     pub master_iso_mid: f32,
     pub master_iso_hi: f32,
 
-    // Crossfader & Cue
+    // Crossfader & Headphone Cue
     pub crossfader: f32,
     pub xf_curve: CrossfaderCurve,
     pub master_volume: f32,
     pub local_monitor: bool,
     pub cue_a: bool,
     pub cue_b: bool,
+    pub headphone_mix: f32,   // 0.0 = Cue Only, 1.0 = Master Only
+    pub headphone_level: f32, // 0.0..1.5
     pub master_peak_l: f32,
     pub master_peak_r: f32,
 
@@ -1085,11 +1184,13 @@ impl MixerState {
         Self {
             deck_a: DeckState::new(),
             deck_b: DeckState::new(),
+            master_deck_is_b: false,
             four_band_mode: true,
             isolator_mode: false,
             color_fx_type: ColorFxType::Filter,
             color_fx_param: 0.5,
             beat_fx: BeatFxUnit::new(),
+            master_iso_on: true,
             master_iso_low: 1.0,
             master_iso_mid: 1.0,
             master_iso_hi: 1.0,
@@ -1099,6 +1200,8 @@ impl MixerState {
             local_monitor: true,
             cue_a: false,
             cue_b: false,
+            headphone_mix: 0.5,
+            headphone_level: 1.0,
             master_peak_l: 0.0,
             master_peak_r: 0.0,
             partner_volume: 1.0,
@@ -1211,20 +1314,27 @@ where
                 let local_active = mixer.deck_a.is_playing
                     || mixer.deck_b.is_playing
                     || mixer.deck_a.is_scratching
-                    || mixer.deck_b.is_scratching;
+                    || mixer.deck_b.is_scratching
+                    || mixer.deck_a.platter_velocity.abs() > 0.01
+                    || mixer.deck_b.platter_velocity.abs() > 0.01;
 
                 let four_band = mixer.four_band_mode;
                 let iso_mode = mixer.isolator_mode;
                 let color_type = mixer.color_fx_type;
                 let color_param = mixer.color_fx_param;
                 let beat_fx = mixer.beat_fx;
+                let m_iso_on = mixer.master_iso_on;
                 let m_iso_l = mixer.master_iso_low;
                 let m_iso_m = mixer.master_iso_mid;
                 let m_iso_h = mixer.master_iso_hi;
+                let cue_a = mixer.cue_a;
+                let cue_b = mixer.cue_b;
+                let hp_mix = mixer.headphone_mix;
+                let hp_lvl = mixer.headphone_level;
 
                 let bpm_a = mixer.deck_a.effective_bpm();
                 let bpm_b = mixer.deck_b.effective_bpm();
-                let master_bpm = if mixer.deck_b.is_playing && bpm_b > 0.0 {
+                let master_bpm = if mixer.master_deck_is_b && bpm_b > 0.0 {
                     bpm_b
                 } else if bpm_a > 0.0 {
                     bpm_a
@@ -1293,16 +1403,17 @@ where
                         mix = beat_fx_proc.process(mix, &beat_fx, fx_bpm, sample_rate);
                     }
 
-                    // DJM-V10 3-Band Master Isolator
-                    mix = master_iso.process(
-                        mix,
-                        m_iso_l,
-                        m_iso_m,
-                        m_iso_m,
-                        m_iso_h,
-                        true,
-                        sample_rate,
-                    );
+                    if m_iso_on {
+                        mix = master_iso.process(
+                            mix,
+                            m_iso_l,
+                            m_iso_m,
+                            m_iso_m,
+                            m_iso_h,
+                            true,
+                            sample_rate,
+                        );
+                    }
 
                     let local_l = mix[0].clamp(-1.0, 1.0);
                     let local_r = mix[1].clamp(-1.0, 1.0);
@@ -1330,11 +1441,27 @@ where
                     let p_r = partner[1] * partner_vol;
                     p_peak = p_peak.max(p_l.abs().max(p_r.abs()));
 
-                    let out_l = (local_l * mon_gain + p_l).clamp(-1.0, 1.0);
-                    let out_r = (local_r * mon_gain + p_r).clamp(-1.0, 1.0);
+                    // Headphone Cue Blend jika CUE 1 atau CUE 2 aktif
+                    let mut out_l = (local_l * mon_gain + p_l).clamp(-1.0, 1.0);
+                    let mut out_r = (local_r * mon_gain + p_r).clamp(-1.0, 1.0);
+                    if cue_a || cue_b {
+                        let mut cue_sig = [0.0_f32, 0.0_f32];
+                        if cue_a {
+                            cue_sig[0] += a[0];
+                            cue_sig[1] += a[1];
+                        }
+                        if cue_b {
+                            cue_sig[0] += b[0];
+                            cue_sig[1] += b[1];
+                        }
+                        out_l = ((cue_sig[0] * (1.0 - hp_mix) + out_l * hp_mix) * hp_lvl)
+                            .clamp(-1.0, 1.0);
+                        out_r = ((cue_sig[1] * (1.0 - hp_mix) + out_r * hp_mix) * hp_lvl)
+                            .clamp(-1.0, 1.0);
+                    }
 
-                    peak_l = peak_l.max(out_l.abs());
-                    peak_r = peak_r.max(out_r.abs());
+                    peak_l = peak_l.max(local_l.abs());
+                    peak_r = peak_r.max(local_r.abs());
 
                     if channels >= 2 {
                         frame[0] = T::from_sample(out_l);
@@ -1586,7 +1713,6 @@ fn pitch_class_to_camelot(pc: u8, is_major: bool) -> String {
     }
 }
 
-/// Deteksi Kunci Musik (Camelot Wheel 1A..12B) menggunakan Goertzel Chroma Filterbank
 fn detect_musical_key(samples: &[[f32; 2]], sample_rate: u32) -> (String, u8) {
     if samples.len() < sample_rate as usize * 4 {
         return ("8A".to_string(), 9);
@@ -1622,7 +1748,6 @@ fn detect_musical_key(samples: &[[f32; 2]], sample_rate: u32) -> (String, u8) {
         chroma[(midi % 12) as usize] += power.sqrt();
     }
 
-    // Krumhansl-Schmuckler Key Profiles
     const MAJOR_PROF: [f32; 12] = [
         6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
     ];
