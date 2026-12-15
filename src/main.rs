@@ -5,9 +5,9 @@ use eframe::egui;
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 780.0])
-            .with_min_inner_size([1024.0, 640.0])
-            .with_title("ndeejay — Rekordbox-Style Native B2B Studio"),
+            .with_inner_size([1366.0, 820.0])
+            .with_min_inner_size([1024.0, 660.0])
+            .with_title("ndeejay — Rekordbox Performance & Online B2B Studio"),
         ..Default::default()
     };
 
