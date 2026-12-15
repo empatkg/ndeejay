@@ -4,7 +4,7 @@ mod audio;
 mod net;
 
 use audio::{decode_audio_file, AudioEngine, DeckState};
-use eframe::egui::{self, Color32, Key, Pos2, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Stroke, Vec2};
 use net::{NetEvent, OnlineB2bClient, RoomSignal};
 use std::f32::consts::TAU;
 use std::time::Instant;
@@ -711,14 +711,14 @@ fn render_deck_ui(
         let play_x = wf_rect.left() + progress * wf_rect.width();
         painter.line_segment(
             [Pos2::new(play_x, wf_rect.top()), Pos2::new(play_x, wf_rect.bottom())],
-            Stroke::new(2.0, Color32::WHITE),
+            Stroke::new(2.0_f32, Color32::WHITE),
         );
 
         let cue_prog = (deck.cue_position / track.samples.len().max(1) as f64) as f32;
         let cue_x = wf_rect.left() + cue_prog * wf_rect.width();
         painter.line_segment(
             [Pos2::new(cue_x, wf_rect.top()), Pos2::new(cue_x, wf_rect.bottom())],
-            Stroke::new(1.5, Color32::YELLOW),
+            Stroke::new(1.5_f32, Color32::YELLOW),
         );
 
         if wf_resp.clicked() || wf_resp.dragged() {
@@ -752,13 +752,13 @@ fn render_deck_ui(
 
         let p = ui.painter();
         p.circle_filled(center, radius, Color32::from_rgb(25, 30, 42));
-        p.circle_stroke(center, radius, Stroke::new(4.0, accent));
+        p.circle_stroke(center, radius, Stroke::new(4.0_f32, accent));
 
         for r_factor in [0.85, 0.72, 0.58, 0.44] {
             p.circle_stroke(
                 center,
                 radius * r_factor,
-                Stroke::new(1.0, Color32::from_rgb(45, 52, 68)),
+                Stroke::new(1.0_f32, Color32::from_rgb(45, 52, 68)),
             );
         }
 
@@ -770,10 +770,10 @@ fn render_deck_ui(
             center.x + angle.cos() * (radius * 0.30),
             center.y + angle.sin() * (radius * 0.30),
         );
-        p.line_segment([marker_start, marker_end], Stroke::new(4.0, accent));
+        p.line_segment([marker_start, marker_end], Stroke::new(4.0_f32, accent));
 
         p.circle_filled(center, radius * 0.28, Color32::from_rgb(15, 18, 25));
-        p.circle_stroke(center, radius * 0.28, Stroke::new(2.0, Color32::WHITE));
+        p.circle_stroke(center, radius * 0.28, Stroke::new(2.0_f32, Color32::WHITE));
     });
 
     ui.add_space(10.0);
