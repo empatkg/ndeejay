@@ -19,6 +19,12 @@ const HOT_CUE_COLORS: [Color32; 8] = [
     Color32::from_rgb(255, 64, 129),  // H / 8: Magenta
 ];
 
+const BPM_RANGES: [(&str, (f32, f32)); 3] = [
+    ("78-155 (Rekordbox)", (78.0, 155.0)),
+    ("95-190 (Funkot 180)", (95.0, 190.0)),
+    ("85-205 (Wide)", (85.0, 205.0)),
+];
+
 pub fn run_app(options: eframe::NativeOptions) -> eframe::Result {
     eframe::run_native(
         "ndeejay",
@@ -51,6 +57,7 @@ struct NdeejayApp {
     engine: Option<AudioEngine>,
     status_msg: String,
 
+    bpm_range_idx: usize,
     tap_times_a: Vec<Instant>,
     tap_times_b: Vec<Instant>,
     del_cue_a: bool,
@@ -89,6 +96,7 @@ impl NdeejayApp {
                 engine: Some(engine),
                 status_msg: "ndeejay // PERFORMANCE MODE — Pilih lagu di browser bawah atau klik FILE"
                     .to_string(),
+                bpm_range_idx: 0, // Default 78-155 (gaya Rekordbox: Funkot terbaca ~90 BPM)
                 tap_times_a: Vec::new(),
                 tap_times_b: Vec::new(),
                 del_cue_a: false,
@@ -114,6 +122,7 @@ impl NdeejayApp {
             Err(err) => Self {
                 engine: None,
                 status_msg: format!("Audio Error: {err}"),
+                bpm_range_idx: 0,
                 tap_times_a: Vec::new(),
                 tap_times_b: Vec::new(),
                 del_cue_a: false,
@@ -139,6 +148,13 @@ impl NdeejayApp {
         };
         app.scan_audio_directory();
         app
+    }
+
+    fn selected_bpm_range(&self) -> (f32, f32) {
+        BPM_RANGES
+            .get(self.bpm_range_idx)
+            .map(|r| r.1)
+            .unwrap_or((78.0, 155.0))
     }
 
     fn scan_audio_directory(&mut self) {
@@ -177,7 +193,8 @@ impl NdeejayApp {
     }
 
     fn load_path_to_deck(&mut self, path: &Path, is_deck_a: bool) {
-        match decode_audio_file(path) {
+        let range = self.selected_bpm_range();
+        match decode_audio_file(path, range) {
             Ok(track) => {
                 let title = track.title.clone();
                 let bpm = track.base_bpm;
@@ -341,6 +358,7 @@ impl eframe::App for NdeejayApp {
         let mut load_dialog_b = false;
         let mut load_file_to_a: Option<PathBuf> = None;
         let mut load_file_to_b: Option<PathBuf> = None;
+        let mut rescan_browser = false;
         let mut any_playing = false;
         let mut status_dirty = false;
 
@@ -363,14 +381,21 @@ impl eframe::App for NdeejayApp {
                     )
                     .fill(Color32::from_rgb(30, 34, 42)),
                 );
+
+                // Selector BPM Range ala Rekordbox
+                let range_label = format!("BPM: {}", BPM_RANGES[self.bpm_range_idx].0);
+                if ui.small_button(range_label).clicked() {
+                    self.bpm_range_idx = (self.bpm_range_idx + 1) % BPM_RANGES.len();
+                }
+
                 ui.separator();
 
                 ui.label("DJ:");
-                ui.add(egui::TextEdit::singleline(&mut self.dj_name).desired_width(70.0));
+                ui.add(egui::TextEdit::singleline(&mut self.dj_name).desired_width(68.0));
                 ui.label("Relay:");
-                ui.add(egui::TextEdit::singleline(&mut self.relay_url).desired_width(155.0));
+                ui.add(egui::TextEdit::singleline(&mut self.relay_url).desired_width(145.0));
                 ui.label("Room:");
-                ui.add(egui::TextEdit::singleline(&mut self.room_code).desired_width(75.0));
+                ui.add(egui::TextEdit::singleline(&mut self.room_code).desired_width(72.0));
 
                 if self.client.is_none() {
                     if ui
@@ -441,115 +466,114 @@ impl eframe::App for NdeejayApp {
 
         // === CENTRAL REKORDBOX PERFORMANCE WORKSPACE ===
         egui::CentralPanel::default().show(ctx, |ui| {
-            let Some(engine) = &self.engine else {
-                ui.centered_and_justified(|ui| {
-                    ui.label("Audio engine tidak tersedia pada sistem ini.");
+            // Scope kunci MutexGuard agar dilepas sebelum render Collection Browser
+            {
+                let Some(engine) = &self.engine else {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("Audio engine tidak tersedia pada sistem ini.");
+                    });
+                    return;
+                };
+
+                let Ok(mut mixer_guard) = engine.state.lock() else {
+                    return;
+                };
+                let mixer: &mut audio::MixerState = &mut mixer_guard;
+
+                if !ctx.wants_keyboard_input() {
+                    ctx.input(|i| {
+                        if i.key_pressed(Key::Q) && mixer.deck_a.track.is_some() {
+                            mixer.deck_a.is_playing = !mixer.deck_a.is_playing;
+                            status_dirty = true;
+                        }
+                        if i.key_pressed(Key::W) {
+                            mixer.deck_a.trigger_cue();
+                            status_dirty = true;
+                        }
+                        if i.key_pressed(Key::I) && mixer.deck_b.track.is_some() {
+                            mixer.deck_b.is_playing = !mixer.deck_b.is_playing;
+                            status_dirty = true;
+                        }
+                        if i.key_pressed(Key::O) {
+                            mixer.deck_b.trigger_cue();
+                            status_dirty = true;
+                        }
+                    });
+                }
+
+                any_playing = mixer.deck_a.is_playing
+                    || mixer.deck_b.is_playing
+                    || mixer.partner_peak > 0.005;
+
+                // 1. PARALLEL STACKED RGB ZOOMED WAVEFORMS
+                ui.group(|ui| {
+                    render_parallel_rgb_waveforms(ui, &mut mixer.deck_a, &mut mixer.deck_b);
                 });
-                return;
-            };
 
-            let Ok(mut mixer_guard) = engine.state.lock() else {
-                return;
-            };
-            let mixer: &mut audio::MixerState = &mut mixer_guard;
+                ui.add_space(3.0);
 
-            if !ctx.wants_keyboard_input() {
-                ctx.input(|i| {
-                    if i.key_pressed(Key::Q) && mixer.deck_a.track.is_some() {
-                        mixer.deck_a.is_playing = !mixer.deck_a.is_playing;
-                        status_dirty = true;
-                    }
-                    if i.key_pressed(Key::W) {
-                        mixer.deck_a.trigger_cue();
-                        status_dirty = true;
-                    }
-                    if i.key_pressed(Key::I) && mixer.deck_b.track.is_some() {
-                        mixer.deck_b.is_playing = !mixer.deck_b.is_playing;
-                        status_dirty = true;
-                    }
-                    if i.key_pressed(Key::O) {
-                        mixer.deck_b.trigger_cue();
-                        status_dirty = true;
-                    }
+                let bpm_a = mixer.deck_a.effective_bpm();
+                let bpm_b = mixer.deck_b.effective_bpm();
+
+                // 2. DECK 1 | CENTER 2-CH MIXER | DECK 2
+                ui.columns(3, |cols| {
+                    cols[0].group(|ui| {
+                        let res = render_rekordbox_deck(
+                            ui,
+                            true,
+                            "1",
+                            Color32::from_rgb(0, 212, 255),
+                            &mut mixer.deck_a,
+                            bpm_b,
+                            &mut self.tap_times_a,
+                            &mut self.del_cue_a,
+                        );
+                        if res.load_dialog {
+                            load_dialog_a = true;
+                        }
+                        if res.changed {
+                            status_dirty = true;
+                        }
+                    });
+
+                    cols[1].group(|ui| {
+                        render_center_mixer(
+                            ui,
+                            mixer,
+                            &self.dj_name,
+                            &self.partner,
+                            &mut self.chat_input,
+                            &mut self.chat_log,
+                            &self.client,
+                            &mut status_dirty,
+                        );
+                    });
+
+                    cols[2].group(|ui| {
+                        let res = render_rekordbox_deck(
+                            ui,
+                            false,
+                            "2",
+                            Color32::from_rgb(255, 82, 82),
+                            &mut mixer.deck_b,
+                            bpm_a,
+                            &mut self.tap_times_b,
+                            &mut self.del_cue_b,
+                        );
+                        if res.load_dialog {
+                            load_dialog_b = true;
+                        }
+                        if res.changed {
+                            status_dirty = true;
+                        }
+                    });
                 });
             }
-
-            any_playing = mixer.deck_a.is_playing
-                || mixer.deck_b.is_playing
-                || mixer.partner_peak > 0.005;
-
-            // 1. PARALLEL STACKED RGB ZOOMED WAVEFORMS (REKORDBOX 2-DECK HORIZONTAL)
-            ui.group(|ui| {
-                render_parallel_rgb_waveforms(ui, &mut mixer.deck_a, &mut mixer.deck_b);
-            });
-
-            ui.add_space(3.0);
-
-            let bpm_a = mixer.deck_a.effective_bpm();
-            let bpm_b = mixer.deck_b.effective_bpm();
-
-            // 2. DECK 1 | CENTER 2-CH MIXER | DECK 2
-            ui.columns(3, |cols| {
-                // DECK 1 (LEFT)
-                cols[0].group(|ui| {
-                    let res = render_rekordbox_deck(
-                        ui,
-                        true,
-                        "1",
-                        Color32::from_rgb(0, 212, 255),
-                        &mut mixer.deck_a,
-                        bpm_b,
-                        &mut self.tap_times_a,
-                        &mut self.del_cue_a,
-                    );
-                    if res.load_dialog {
-                        load_dialog_a = true;
-                    }
-                    if res.changed {
-                        status_dirty = true;
-                    }
-                });
-
-                // CENTER MIXER
-                cols[1].group(|ui| {
-                    render_center_mixer(
-                        ui,
-                        mixer,
-                        &self.dj_name,
-                        &self.partner,
-                        &mut self.chat_input,
-                        &mut self.chat_log,
-                        &self.client,
-                        &mut status_dirty,
-                    );
-                });
-
-                // DECK 2 (RIGHT)
-                cols[2].group(|ui| {
-                    let res = render_rekordbox_deck(
-                        ui,
-                        false,
-                        "2",
-                        Color32::from_rgb(255, 82, 82),
-                        &mut mixer.deck_b,
-                        bpm_a,
-                        &mut self.tap_times_b,
-                        &mut self.del_cue_b,
-                    );
-                    if res.load_dialog {
-                        load_dialog_b = true;
-                    }
-                    if res.changed {
-                        status_dirty = true;
-                    }
-                });
-            });
 
             ui.add_space(4.0);
 
             // 3. BOTTOM REKORDBOX COLLECTION / TRACK BROWSER
             ui.group(|ui| {
-                let mut rescan = false;
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("COLLECTION")
@@ -559,7 +583,6 @@ impl eframe::App for NdeejayApp {
                     );
                     ui.separator();
 
-                    // Quick Folder Shortcuts (Windows & Android)
                     if ui.small_button("Music").clicked() {
                         self.browser_dir = if cfg!(target_os = "android") {
                             "/storage/emulated/0/Music".to_string()
@@ -569,7 +592,7 @@ impl eframe::App for NdeejayApp {
                                 .or_else(|_| std::env::var("HOME").map(|p| format!("{p}/Music")))
                                 .unwrap_or_else(|_| ".".to_string())
                         };
-                        rescan = true;
+                        rescan_browser = true;
                     }
                     if ui.small_button("Downloads").clicked() {
                         self.browser_dir = if cfg!(target_os = "android") {
@@ -580,7 +603,7 @@ impl eframe::App for NdeejayApp {
                                 .or_else(|_| std::env::var("HOME").map(|p| format!("{p}/Downloads")))
                                 .unwrap_or_else(|_| ".".to_string())
                         };
-                        rescan = true;
+                        rescan_browser = true;
                     }
 
                     ui.add(
@@ -589,7 +612,7 @@ impl eframe::App for NdeejayApp {
                             .hint_text("Path folder musik..."),
                     );
                     if ui.small_button("SCAN").clicked() {
-                        rescan = true;
+                        rescan_browser = true;
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -600,10 +623,6 @@ impl eframe::App for NdeejayApp {
                         );
                     });
                 });
-
-                if rescan {
-                    self.scan_audio_directory();
-                }
 
                 ui.separator();
 
@@ -676,7 +695,10 @@ impl eframe::App for NdeejayApp {
             });
         });
 
-        // Eksekusi aksi file di luar lock MutexGuard
+        // Eksekusi seluruh operasi file di luar borrow UI/MutexGuard
+        if rescan_browser {
+            self.scan_audio_directory();
+        }
         if let Some(p) = load_file_to_a {
             self.load_path_to_deck(&p, true);
         }
@@ -710,7 +732,6 @@ fn rekordbox_rgb_color(band: [f32; 3]) -> Color32 {
     let nm = m / max_v;
     let nh = h / max_v;
 
-    // Low = Merah/Oranye hangat, Mid = Hijau/Kuning, High = Biru/Cyan
     let r = (nl * 255.0 + nm * 95.0).clamp(25.0, 255.0) as u8;
     let g = (nm * 225.0 + nh * 145.0 + nl * 45.0).clamp(30.0, 255.0) as u8;
     let b = (nh * 255.0 + nm * 60.0).clamp(35.0, 255.0) as u8;
@@ -743,7 +764,6 @@ fn render_parallel_rgb_waveforms(ui: &mut egui::Ui, deck_a: &mut DeckState, deck
         Stroke::new(1.0_f32, Color32::from_rgb(45, 50, 60)),
     );
 
-    // Center Playhead Marker Rekordbox (Merah terang + segitiga atas bawah)
     let cx = rect.center().x;
     p.line_segment(
         [Pos2::new(cx, rect.top()), Pos2::new(cx, rect.bottom())],
@@ -797,7 +817,6 @@ fn draw_zoomed_rgb_lane(p: &egui::Painter, rect: Rect, deck: &DeckState) {
         );
     }
 
-    // Beatgrid Lines (Putih = beat, Merah = downbeat bar ke-1)
     let bpm = deck.manual_bpm.max(40.0) as f64;
     let beat_sec = 60.0 / bpm;
     let offset_sec = deck.beat_offset_samples / track.sample_rate as f64;
@@ -847,7 +866,6 @@ fn render_rekordbox_deck(
         changed: false,
     };
 
-    // Header Deck Ala Rekordbox: Nomor Deck + Judul Lagu + Tombol FILE
     ui.horizontal(|ui| {
         ui.add(
             egui::Button::new(
@@ -878,7 +896,6 @@ fn render_rekordbox_deck(
         });
     });
 
-    // Baris Waktu + BPM + BEAT SYNC + ÷2 / ×2 / TAP / GRID
     let (progress, elapsed_sec, rem_sec, eff_bpm) = if let Some(track) = &deck.track {
         let total_samples = track.samples.len().max(1) as f64;
         let prog = (deck.position / total_samples).clamp(0.0, 1.0) as f32;
@@ -972,7 +989,6 @@ fn render_rekordbox_deck(
         });
     });
 
-    // Full-Track RGB Overview Stripe Waveform
     let (wf_rect, wf_resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click_and_drag());
     let painter = ui.painter_at(wf_rect);
@@ -1032,7 +1048,6 @@ fn render_rekordbox_deck(
         }
     }
 
-    // Auto Beat Loop & Beat Jump Bar
     ui.horizontal(|ui| {
         for beats in [1.0_f32, 2.0, 4.0, 8.0] {
             let active = deck.loop_active && (deck.loop_beats - beats).abs() < 0.01;
@@ -1077,7 +1092,6 @@ fn render_rekordbox_deck(
 
     ui.add_space(2.0);
 
-    // === REKORDBOX JOG WHEEL (DENGAN LAYAR DIGITAL BPM & PITCH DI TENGAH) + PITCH FADER ===
     ui.horizontal(|ui| {
         if !is_left_deck {
             render_pitch_fader(ui, deck, &mut res.changed);
@@ -1102,12 +1116,10 @@ fn render_rekordbox_deck(
         };
 
         let p = ui.painter();
-        // Outer Jog Platter
         p.circle_filled(center, radius, Color32::from_rgb(20, 23, 29));
         p.circle_stroke(center, radius, Stroke::new(3.0_f32, Color32::from_rgb(70, 78, 92)));
         p.circle_stroke(center, radius * 0.90, Stroke::new(2.0_f32, accent));
 
-        // Rotating Marker
         let marker_end = Pos2::new(
             center.x + angle.cos() * (radius * 0.88),
             center.y + angle.sin() * (radius * 0.88),
@@ -1118,7 +1130,6 @@ fn render_rekordbox_deck(
         );
         p.line_segment([marker_start, marker_end], Stroke::new(3.0_f32, Color32::WHITE));
 
-        // Inner Rekordbox Digital Jog Display
         let inner_r = radius * 0.52;
         p.circle_filled(center, inner_r, Color32::from_rgb(10, 12, 16));
         p.circle_stroke(center, inner_r, Stroke::new(1.5_f32, Color32::from_rgb(55, 62, 75)));
@@ -1149,7 +1160,6 @@ fn render_rekordbox_deck(
             render_pitch_fader(ui, deck, &mut res.changed);
         }
 
-        // 8 Hot Cue Pads (2x4) di samping Jog Wheel
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("HOT CUE").size(10.0).strong());
@@ -1210,7 +1220,6 @@ fn render_rekordbox_deck(
 
     ui.add_space(4.0);
 
-    // === CUE & PLAY/PAUSE TRANSPORT BUTTONS ===
     ui.horizontal(|ui| {
         let cue_btn = egui::Button::new(
             egui::RichText::new("CUE")
@@ -1313,7 +1322,6 @@ fn render_center_mixer(
     });
 
     ui.add_space(3.0);
-    // Master Stereo Level Meter
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("MST:").size(10.0).strong());
         let w = (ui.available_width() - 8.0) * 0.5;
@@ -1335,7 +1343,6 @@ fn render_center_mixer(
         }
     });
 
-    // Crossfader
     ui.vertical_centered(|ui| {
         ui.spacing_mut().slider_width = 210.0;
         ui.add(egui::Slider::new(&mut mixer.crossfader, -1.0..=1.0).show_value(false));
@@ -1360,7 +1367,6 @@ fn render_center_mixer(
 
     ui.separator();
 
-    // B2B Partner Stream + Chat
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new("B2B STREAM")
@@ -1465,7 +1471,6 @@ fn render_channel_strip(ui: &mut egui::Ui, name: &str, accent: Color32, deck: &m
             deck.color_fx = 0.0;
         }
 
-        // Channel Fader + Live Channel VU Bar
         ui.horizontal(|ui| {
             ui.add(
                 egui::Slider::new(&mut deck.volume, 0.0..=1.0)

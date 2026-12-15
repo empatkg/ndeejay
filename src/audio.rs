@@ -542,7 +542,7 @@ where
         .map_err(|e| format!("Gagal membangun stream: {e}"))
 }
 
-pub fn decode_audio_file(path: &Path) -> Result<TrackData, String> {
+pub fn decode_audio_file(path: &Path, bpm_range: (f32, f32)) -> Result<TrackData, String> {
     let file = File::open(path).map_err(|e| format!("Gagal membuka file: {e}"))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -560,7 +560,6 @@ pub fn decode_audio_file(path: &Path) -> Result<TrackData, String> {
         )
         .map_err(|e| format!("Format audio tidak dikenali: {e}"))?;
 
-    // Cek apakah file sudah punya metadata BPM (misal dari Rekordbox / ID3 TBPM)
     let mut tagged_bpm: Option<f32> = None;
     if let Some(meta_rev) = probed.metadata.get().and_then(|m| m.current().cloned()) {
         for tag in meta_rev.tags() {
@@ -570,7 +569,7 @@ pub fn decode_audio_file(path: &Path) -> Result<TrackData, String> {
             {
                 if let Ok(val) = tag.value.to_string().trim().parse::<f32>() {
                     if (65.0..=240.0).contains(&val) {
-                        tagged_bpm = Some((val * 10.0).round() / 10.0);
+                        tagged_bpm = Some(fold_bpm_into_range(val, bpm_range));
                     }
                 }
             }
@@ -587,7 +586,7 @@ pub fn decode_audio_file(path: &Path) -> Result<TrackData, String> {
                 {
                     if let Ok(val) = tag.value.to_string().trim().parse::<f32>() {
                         if (65.0..=240.0).contains(&val) {
-                            tagged_bpm = Some((val * 10.0).round() / 10.0);
+                            tagged_bpm = Some(fold_bpm_into_range(val, bpm_range));
                         }
                     }
                 }
@@ -703,7 +702,7 @@ pub fn decode_audio_file(path: &Path) -> Result<TrackData, String> {
         .collect();
 
     let (base_bpm, first_beat_sample) =
-        detect_bpm_and_grid(&fine_rgb, fine_rate as f32, sample_rate, tagged_bpm);
+        detect_bpm_and_grid(&fine_rgb, fine_rate as f32, sample_rate, tagged_bpm, bpm_range);
 
     let title = path
         .file_stem()
@@ -722,14 +721,25 @@ pub fn decode_audio_file(path: &Path) -> Result<TrackData, String> {
     })
 }
 
-/// Deteksi BPM Presisi Tinggi (Tepat 200.0 Hz Comb-Resonator + Gaussian Kernel):
-/// Bebas bias integer-lag, mendukung 85..=205 BPM (House, Dugem, Manyao, Funkot, Hardstyle)
+fn fold_bpm_into_range(mut bpm: f32, (min_bpm, max_bpm): (f32, f32)) -> f32 {
+    while bpm > max_bpm && bpm * 0.5 >= min_bpm {
+        bpm *= 0.5;
+    }
+    while bpm < min_bpm && bpm * 2.0 <= max_bpm {
+        bpm *= 2.0;
+    }
+    (bpm * 10.0).round() / 10.0
+}
+
+/// Deteksi BPM & Beatgrid ala Rekordbox berdasarkan rentang BPM pilihan
 fn detect_bpm_and_grid(
     fine_rgb: &[[f32; 3]],
     fine_rate: f32,
     sample_rate: u32,
     tagged_bpm: Option<f32>,
+    bpm_range: (f32, f32),
 ) -> (f32, f64) {
+    let (min_bpm, max_bpm) = bpm_range;
     if fine_rgb.len() < 1200 {
         return (tagged_bpm.unwrap_or(128.0), 0.0);
     }
@@ -742,7 +752,6 @@ fn detect_bpm_and_grid(
         onset[i] = dl * 0.78 + dh * 0.22;
     }
 
-    // Adaptive local threshold (menghilangkan noise dasar)
     let mut sharp = vec![0.0_f32; onset.len()];
     for i in 0..onset.len() {
         let a = i.saturating_sub(10);
@@ -775,11 +784,10 @@ fn detect_bpm_and_grid(
     let best_bpm = if let Some(tbpm) = tagged_bpm {
         tbpm
     } else {
-        // 3. Evaluasi Comb-Filter Fase Kontinu (85.0 ..= 205.0 BPM, resolusi 0.2 BPM)
-        // Menggunakan kernel Gaussian 3-titik agar posisi pecahan (fractional) punya bobot sama persis dengan bulat
-        let mut cand_scores: Vec<(f32, f32)> = Vec::new(); // (bpm, score)
-        let mut bpm = 85.0_f32;
-        while bpm <= 205.0 {
+        // 3. Evaluasi Comb-Filter Fase Kontinu dalam rentang [min_bpm ..= max_bpm]
+        let mut cand_scores: Vec<(f32, f32)> = Vec::new();
+        let mut bpm = min_bpm;
+        while bpm <= max_bpm {
             let period = (fine_rate * 60.0) / bpm;
             let mut total_bpm_score = 0.0_f32;
 
@@ -812,20 +820,18 @@ fn detect_bpm_and_grid(
             bpm += 0.2;
         }
 
-        // Ambil kandidat terbaik
         let (mut chosen_bpm, _) = cand_scores
             .iter()
             .copied()
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-            .unwrap_or((130.0, 0.0));
+            .unwrap_or((128.0, 0.0));
 
-        // 4. Disambiguasi Octave (misal 90 BPM vs 180 BPM Funkot, atau 69 BPM vs 138 BPM Dugem)
+        // 4. Disambiguasi Octave sesuai batas [min_bpm, max_bpm]
         let (_, main_win_start) = windows[0];
         let main_slice = &sharp[main_win_start..(main_win_start + win_len).min(sharp.len())];
 
-        // Cek apakah 2x BPM adalah tempo sebenarnya (ketukan di tengah beat sama kuatnya)
         let double_bpm = chosen_bpm * 2.0;
-        if double_bpm <= 205.0 {
+        if double_bpm <= max_bpm {
             let p_slow = (fine_rate * 60.0) / chosen_bpm;
             let (main_e, half_e) = measure_subbeat_ratio(main_slice, p_slow);
             if half_e >= main_e * 0.58 {
@@ -833,23 +839,23 @@ fn detect_bpm_and_grid(
             }
         }
 
-        // Cek apakah chosen_bpm terlalu cepat (double-time) dibanding half_bpm
-        if chosen_bpm > 155.0 {
+        if chosen_bpm > max_bpm * 0.85 {
             let half_bpm = chosen_bpm * 0.5;
-            if half_bpm >= 85.0 {
+            if half_bpm >= min_bpm {
                 let p_half = (fine_rate * 60.0) / half_bpm;
                 let (main_e, off_e) = measure_subbeat_ratio(main_slice, p_half);
-                if off_e < main_e * 0.48 {
+                if off_e < main_e * 0.52 {
                     chosen_bpm = half_bpm;
                 }
             }
         }
 
-        // Fine refinement ±0.4 BPM dengan langkah 0.05 BPM
+        // 5. Fine refinement ±0.4 BPM dengan langkah 0.05 BPM
         let mut refined_bpm = chosen_bpm;
         let mut refined_best = 0.0_f32;
-        let mut test_b = (chosen_bpm - 0.4).max(80.0);
-        while test_b <= chosen_bpm + 0.4 {
+        let mut test_b = (chosen_bpm - 0.4).max(min_bpm);
+        let upper_b = (chosen_bpm + 0.4).min(max_bpm);
+        while test_b <= upper_b {
             let period = (fine_rate * 60.0) / test_b;
             let mut max_p = 0.0_f32;
             for ph in 0..32 {
@@ -876,7 +882,7 @@ fn detect_bpm_and_grid(
         (refined_bpm * 10.0).round() / 10.0
     };
 
-    // 5. Temukan fase beat pertama untuk garis Beatgrid
+    // 6. Temukan fase beat pertama untuk garis Beatgrid
     let period = (fine_rate * 60.0) / best_bpm;
     let (_, w_start) = windows[0];
     let slice = &sharp[w_start..(w_start + win_len).min(sharp.len())];
