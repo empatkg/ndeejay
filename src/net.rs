@@ -74,7 +74,6 @@ impl OnlineB2bClient {
             let _ = tx_events.send(NetEvent::Connected);
 
             loop {
-                // Kirim kontrol / chat ke room
                 while let Ok(sig) = rx_ctrl.try_recv() {
                     if let Ok(txt) = serde_json::to_string(&sig) {
                         if ws.send(Message::Text(txt)).is_err() {
@@ -86,7 +85,6 @@ impl OnlineB2bClient {
                     }
                 }
 
-                // Kirim paket live audio stream ke room
                 while let Ok(pcm_pkt) = rx_audio.try_recv() {
                     if ws.send(Message::Binary(pcm_pkt)).is_err() {
                         let _ = tx_events.send(NetEvent::Disconnected(
@@ -96,7 +94,6 @@ impl OnlineB2bClient {
                     }
                 }
 
-                // Baca paket masuk dari partner B2B
                 match ws.read() {
                     Ok(Message::Text(txt)) => {
                         if let Ok(sig) = serde_json::from_str::<RoomSignal>(&txt) {
