@@ -1,6 +1,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample, Stream};
 use std::collections::VecDeque;
+use std::f32::consts::{PI, TAU};
 use std::fs::File;
 use std::path::Path;
 use std::sync::mpsc::Sender;
@@ -22,33 +23,79 @@ pub struct TrackData {
     pub fine_rgb: Vec<[f32; 3]>,
     pub base_bpm: f32,
     pub first_beat_sample: f64,
+    pub camelot_key: String,
+    pub pitch_class: u8, // 0..11 (C..B)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum FxType {
-    Echo,
-    Reverb,
-    Flanger,
-    Trans,
-    Roll,
+pub enum ColorFxType {
+    Filter,
+    Space,
+    DubEcho,
+    Sweep,
+    Noise,
+    Crush,
 }
 
-impl FxType {
-    pub const ALL: [FxType; 5] = [
-        FxType::Echo,
-        FxType::Reverb,
-        FxType::Flanger,
-        FxType::Trans,
-        FxType::Roll,
+impl ColorFxType {
+    pub const ALL: [ColorFxType; 6] = [
+        ColorFxType::Filter,
+        ColorFxType::Space,
+        ColorFxType::DubEcho,
+        ColorFxType::Sweep,
+        ColorFxType::Noise,
+        ColorFxType::Crush,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            FxType::Echo => "ECHO",
-            FxType::Reverb => "REVERB",
-            FxType::Flanger => "FLANGER",
-            FxType::Trans => "TRANS",
-            FxType::Roll => "ROLL",
+            ColorFxType::Filter => "FILTER",
+            ColorFxType::Space => "SPACE",
+            ColorFxType::DubEcho => "DUB ECHO",
+            ColorFxType::Sweep => "SWEEP",
+            ColorFxType::Noise => "NOISE",
+            ColorFxType::Crush => "CRUSH",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BeatFxType {
+    Echo,
+    Delay,
+    Spiral,
+    Reverb,
+    Trans,
+    Flanger,
+    Phaser,
+    Roll,
+    VinylBrake,
+}
+
+impl BeatFxType {
+    pub const ALL: [BeatFxType; 9] = [
+        BeatFxType::Echo,
+        BeatFxType::Delay,
+        BeatFxType::Spiral,
+        BeatFxType::Reverb,
+        BeatFxType::Trans,
+        BeatFxType::Flanger,
+        BeatFxType::Phaser,
+        BeatFxType::Roll,
+        BeatFxType::VinylBrake,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BeatFxType::Echo => "ECHO",
+            BeatFxType::Delay => "DELAY",
+            BeatFxType::Spiral => "SPIRAL",
+            BeatFxType::Reverb => "REVERB",
+            BeatFxType::Trans => "TRANS",
+            BeatFxType::Flanger => "FLANGER",
+            BeatFxType::Phaser => "PHASER",
+            BeatFxType::Roll => "ROLL",
+            BeatFxType::VinylBrake => "V.BRAKE",
         }
     }
 }
@@ -57,6 +104,7 @@ impl FxType {
 pub enum FxTarget {
     Ch1,
     Ch2,
+    Ch12,
     Master,
 }
 
@@ -65,46 +113,76 @@ impl FxTarget {
         match self {
             FxTarget::Ch1 => "1",
             FxTarget::Ch2 => "2",
+            FxTarget::Ch12 => "1+2",
             FxTarget::Master => "MST",
         }
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct FxUnit {
-    pub enabled: bool,
-    pub fx_type: FxType,
-    pub target: FxTarget,
-    pub beat_div: f32,
-    pub depth: f32,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CrossfaderCurve {
+    Thru,
+    Smooth,
+    Cut,
 }
 
-impl FxUnit {
-    pub fn new(fx_type: FxType, target: FxTarget) -> Self {
-        Self {
-            enabled: false,
-            fx_type,
-            target,
-            beat_div: 0.5,
-            depth: 0.5,
+impl CrossfaderCurve {
+    pub fn label(self) -> &'static str {
+        match self {
+            CrossfaderCurve::Thru => "THRU",
+            CrossfaderCurve::Smooth => "SMOOTH",
+            CrossfaderCurve::Cut => "CUT",
         }
     }
 }
 
-struct FxProcessor {
+#[derive(Clone, Copy)]
+pub struct BeatFxUnit {
+    pub enabled: bool,
+    pub fx_type: BeatFxType,
+    pub target: FxTarget,
+    pub beat_div: f32,
+    pub depth: f32,
+    // DJM-A9 / V10 FX Frequency Isolator
+    pub freq_low: bool,
+    pub freq_mid: bool,
+    pub freq_hi: bool,
+}
+
+impl BeatFxUnit {
+    pub fn new() -> Self {
+        Self {
+            enabled: false,
+            fx_type: BeatFxType::Echo,
+            target: FxTarget::Master,
+            beat_div: 0.5,
+            depth: 0.5,
+            freq_low: false, // Default: Low bebas FX agar bass tetap bersih
+            freq_mid: true,
+            freq_hi: true,
+        }
+    }
+}
+
+struct BeatFxProcessor {
     delay_buf: Vec<[f32; 2]>,
     write_pos: usize,
     roll_captured: usize,
     was_rolling: bool,
     lfo_phase: f32,
-    // Reverb comb & allpass states
+    brake_pos: f32,
     comb_bufs: [Vec<[f32; 2]>; 4],
     comb_idx: [usize; 4],
     ap_bufs: [Vec<[f32; 2]>; 2],
     ap_idx: [usize; 2],
+    // 3-band splitter untuk FX Frequency Isolator
+    lp_l: f32,
+    lp_r: f32,
+    hp_l: f32,
+    hp_r: f32,
 }
 
-impl FxProcessor {
+impl BeatFxProcessor {
     fn new(sample_rate: usize) -> Self {
         let max_delay = (sample_rate * 4).max(192_000);
         let comb_lens = [
@@ -123,6 +201,7 @@ impl FxProcessor {
             roll_captured: 0,
             was_rolling: false,
             lfo_phase: 0.0,
+            brake_pos: 0.0,
             comb_bufs: [
                 vec![[0.0, 0.0]; comb_lens[0].max(64)],
                 vec![[0.0, 0.0]; comb_lens[1].max(64)],
@@ -135,109 +214,184 @@ impl FxProcessor {
                 vec![[0.0, 0.0]; ap_lens[1].max(32)],
             ],
             ap_idx: [0; 2],
+            lp_l: 0.0,
+            lp_r: 0.0,
+            hp_l: 0.0,
+            hp_r: 0.0,
         }
     }
 
-    fn process(&mut self, input: [f32; 2], unit: &FxUnit, bpm: f32, sr: f32) -> [f32; 2] {
+    fn process(&mut self, input: [f32; 2], unit: &BeatFxUnit, bpm: f32, sr: f32) -> [f32; 2] {
+        // Split 3 band untuk FX Frequency Isolator (LOW / MID / HI)
+        let alpha_low = (TAU * 250.0 / sr).clamp(0.001, 0.99);
+        let alpha_high = (TAU * 2500.0 / sr).clamp(0.001, 0.99);
+
+        self.lp_l += alpha_low * (input[0] - self.lp_l);
+        self.hp_l += alpha_high * (input[0] - self.hp_l);
+        let hi_l = input[0] - self.hp_l;
+        let mid_l = input[0] - self.lp_l - hi_l;
+        let low_l = self.lp_l;
+
+        self.lp_r += alpha_low * (input[1] - self.lp_r);
+        self.hp_r += alpha_high * (input[1] - self.hp_r);
+        let hi_r = input[1] - self.hp_r;
+        let mid_r = input[1] - self.lp_r - hi_r;
+        let low_r = self.lp_r;
+
+        let mut send = [0.0_f32, 0.0_f32];
+        let mut dry_bypass = [0.0_f32, 0.0_f32];
+
+        if unit.freq_low {
+            send[0] += low_l;
+            send[1] += low_r;
+        } else {
+            dry_bypass[0] += low_l;
+            dry_bypass[1] += low_r;
+        }
+        if unit.freq_mid {
+            send[0] += mid_l;
+            send[1] += mid_r;
+        } else {
+            dry_bypass[0] += mid_l;
+            dry_bypass[1] += mid_r;
+        }
+        if unit.freq_hi {
+            send[0] += hi_l;
+            send[1] += hi_r;
+        } else {
+            dry_bypass[0] += hi_l;
+            dry_bypass[1] += hi_r;
+        }
+
         let buf_len = self.delay_buf.len();
         let safe_bpm = bpm.clamp(60.0, 220.0);
         let beat_samples = ((60.0 / safe_bpm) * unit.beat_div * sr)
             .round()
-            .clamp(64.0, (buf_len - 2) as f32) as usize;
+            .clamp(64.0, (buf_len - 4) as f32) as usize;
 
         if !unit.enabled || unit.depth <= 0.005 {
             self.was_rolling = false;
             self.roll_captured = 0;
-            // Tetap isi delay buffer agar transisi saat ON mulus
-            self.delay_buf[self.write_pos] = [input[0] * 0.25, input[1] * 0.25];
+            self.brake_pos = 0.0;
+            self.delay_buf[self.write_pos] = [send[0] * 0.2, send[1] * 0.2];
             self.write_pos = (self.write_pos + 1) % buf_len;
             return input;
         }
 
         let wet = unit.depth.clamp(0.0, 1.0);
-
-        match unit.fx_type {
-            FxType::Echo => {
+        let processed_send = match unit.fx_type {
+            BeatFxType::Echo | BeatFxType::Delay | BeatFxType::Spiral => {
                 self.was_rolling = false;
-                let read_pos = (self.write_pos + buf_len - beat_samples) % buf_len;
-                let delayed = self.delay_buf[read_pos];
-                let fb = 0.48;
+                let fb = match unit.fx_type {
+                    BeatFxType::Delay => 0.28,
+                    BeatFxType::Echo => 0.50,
+                    _ => 0.68, // Spiral
+                };
+                let delay_l = beat_samples;
+                let delay_r = if unit.fx_type == BeatFxType::Spiral {
+                    ((beat_samples as f32 * 0.75) as usize).max(64)
+                } else {
+                    beat_samples
+                };
+                let read_l = (self.write_pos + buf_len - delay_l) % buf_len;
+                let read_r = (self.write_pos + buf_len - delay_r) % buf_len;
+                let d_l = self.delay_buf[read_l][0];
+                let d_r = self.delay_buf[read_r][1];
                 self.delay_buf[self.write_pos] = [
-                    (input[0] + delayed[0] * fb).clamp(-1.5, 1.5),
-                    (input[1] + delayed[1] * fb).clamp(-1.5, 1.5),
+                    (send[0] + d_l * fb).clamp(-1.5, 1.5),
+                    (send[1] + d_r * fb).clamp(-1.5, 1.5),
                 ];
                 self.write_pos = (self.write_pos + 1) % buf_len;
-                [
-                    (input[0] + delayed[0] * wet).clamp(-1.5, 1.5),
-                    (input[1] + delayed[1] * wet).clamp(-1.5, 1.5),
-                ]
+                [send[0] + d_l * wet, send[1] + d_r * wet]
             }
-            FxType::Roll => {
+            BeatFxType::Roll => {
                 if !self.was_rolling {
                     self.was_rolling = true;
                     self.roll_captured = 0;
                 }
                 if self.roll_captured < beat_samples {
-                    self.delay_buf[self.roll_captured] = input;
+                    self.delay_buf[self.roll_captured] = send;
                     self.roll_captured += 1;
-                    input
+                    send
                 } else {
                     let idx = self.roll_captured % beat_samples;
                     let looped = self.delay_buf[idx];
                     self.roll_captured += 1;
                     [
-                        input[0] * (1.0 - wet) + looped[0] * wet,
-                        input[1] * (1.0 - wet) + looped[1] * wet,
+                        send[0] * (1.0 - wet) + looped[0] * wet,
+                        send[1] * (1.0 - wet) + looped[1] * wet,
                     ]
                 }
             }
-            FxType::Flanger => {
+            BeatFxType::VinylBrake => {
+                self.delay_buf[self.write_pos] = send;
+                let brake_len = (beat_samples as f32 * 2.0).max(2048.0);
+                let progress = (self.brake_pos / brake_len).clamp(0.0, 1.0);
+                let speed_curve = (1.0 - progress).max(0.0);
+                self.brake_pos += speed_curve * wet;
+                let back_offset = (self.brake_pos as usize).min(buf_len - 2);
+                let read_pos = (self.write_pos + buf_len - back_offset) % buf_len;
+                self.write_pos = (self.write_pos + 1) % buf_len;
+                let brk = self.delay_buf[read_pos];
+                [
+                    send[0] * (1.0 - wet) + brk[0] * wet * speed_curve,
+                    send[1] * (1.0 - wet) + brk[1] * wet * speed_curve,
+                ]
+            }
+            BeatFxType::Flanger | BeatFxType::Phaser => {
                 self.was_rolling = false;
-                self.delay_buf[self.write_pos] = input;
+                self.delay_buf[self.write_pos] = send;
                 let lfo_hz = (safe_bpm / 60.0) / unit.beat_div.max(0.25);
                 self.lfo_phase = (self.lfo_phase + lfo_hz / sr) % 1.0;
-                let mod_val = 0.5 + 0.5 * (self.lfo_phase * std::f32::consts::TAU).sin();
-                let mod_delay = (sr * (0.0008 + mod_val * 0.0065)) as usize;
+                let mod_val = 0.5 + 0.5 * (self.lfo_phase * TAU).sin();
+                let base_ms = if unit.fx_type == BeatFxType::Flanger {
+                    0.0008 + mod_val * 0.0065
+                } else {
+                    0.002 + mod_val * 0.012
+                };
+                let mod_delay = (sr * base_ms) as usize;
                 let read_pos = (self.write_pos + buf_len - mod_delay.max(2)) % buf_len;
                 let delayed = self.delay_buf[read_pos];
-                // Feedback flanger
+                let fb = if unit.fx_type == BeatFxType::Flanger {
+                    0.52
+                } else {
+                    -0.45
+                };
                 self.delay_buf[self.write_pos] = [
-                    (input[0] + delayed[0] * 0.52).clamp(-1.5, 1.5),
-                    (input[1] + delayed[1] * 0.52).clamp(-1.5, 1.5),
+                    (send[0] + delayed[0] * fb).clamp(-1.5, 1.5),
+                    (send[1] + delayed[1] * fb).clamp(-1.5, 1.5),
                 ];
                 self.write_pos = (self.write_pos + 1) % buf_len;
                 [
-                    (input[0] * (1.0 - wet * 0.45) + delayed[0] * wet * 0.85).clamp(-1.5, 1.5),
-                    (input[1] * (1.0 - wet * 0.45) + delayed[1] * wet * 0.85).clamp(-1.5, 1.5),
+                    send[0] * (1.0 - wet * 0.4) + delayed[0] * wet * 0.85,
+                    send[1] * (1.0 - wet * 0.4) + delayed[1] * wet * 0.85,
                 ]
             }
-            FxType::Trans => {
+            BeatFxType::Trans => {
                 self.was_rolling = false;
                 self.write_pos = (self.write_pos + 1) % buf_len;
                 let gate_hz = (safe_bpm / 60.0) / unit.beat_div.max(0.125);
                 self.lfo_phase = (self.lfo_phase + gate_hz / sr) % 1.0;
-                // Gate terbuka di paruh pertama siklus, terpotong di paruh kedua
                 let gate = if self.lfo_phase < 0.52 {
                     1.0
                 } else {
                     (1.0 - wet).max(0.0)
                 };
-                [input[0] * gate, input[1] * gate]
+                [send[0] * gate, send[1] * gate]
             }
-            FxType::Reverb => {
+            BeatFxType::Reverb => {
                 self.was_rolling = false;
                 self.write_pos = (self.write_pos + 1) % buf_len;
                 let mut acc_l = 0.0_f32;
                 let mut acc_r = 0.0_f32;
-                let fb = 0.80_f32;
-
+                let fb = 0.82_f32;
                 for c in 0..4 {
                     let clen = self.comb_bufs[c].len();
                     let ci = self.comb_idx[c];
                     let y = self.comb_bufs[c][ci];
                     self.comb_bufs[c][ci] = [
-                        (input[0] + y[0] * fb).clamp(-1.5, 1.5),
-                        (input[1] + y[1] * fb).clamp(-1.5, 1.5),
+                        (send[0] + y[0] * fb).clamp(-1.5, 1.5),
+                        (send[1] + y[1] * fb).clamp(-1.5, 1.5),
                     ];
                     self.comb_idx[c] = (ci + 1) % clen;
                     acc_l += y[0];
@@ -253,109 +407,249 @@ impl FxProcessor {
                     self.ap_idx[a] = (ai + 1) % alen;
                     rev = [buf_out[0] - next_in[0] * 0.5, buf_out[1] - next_in[1] * 0.5];
                 }
-                [
-                    (input[0] + rev[0] * wet * 0.85).clamp(-1.5, 1.5),
-                    (input[1] + rev[1] * wet * 0.85).clamp(-1.5, 1.5),
-                ]
+                [send[0] + rev[0] * wet * 0.9, send[1] + rev[1] * wet * 0.9]
             }
-        }
+        };
+
+        [
+            (dry_bypass[0] + processed_send[0]).clamp(-1.5, 1.5),
+            (dry_bypass[1] + processed_send[1]).clamp(-1.5, 1.5),
+        ]
     }
 }
 
-pub struct EqFilter {
-    lp_l: f32,
-    lp_r: f32,
-    hp_l: f32,
-    hp_r: f32,
+/// DJM-V10 Style 4-Band EQ & Isolator (LOW, LOW-MID, HI-MID, HI)
+pub struct FourBandEq {
+    lp_low_l: f32,
+    lp_low_r: f32,
+    lp_mid1_l: f32,
+    lp_mid1_r: f32,
+    hp_hi_l: f32,
+    hp_hi_r: f32,
 }
 
-impl EqFilter {
+impl FourBandEq {
     pub fn new() -> Self {
         Self {
-            lp_l: 0.0,
-            lp_r: 0.0,
-            hp_l: 0.0,
-            hp_r: 0.0,
+            lp_low_l: 0.0,
+            lp_low_r: 0.0,
+            lp_mid1_l: 0.0,
+            lp_mid1_r: 0.0,
+            hp_hi_l: 0.0,
+            hp_hi_r: 0.0,
         }
     }
 
-    pub fn process(&mut self, input: [f32; 2], low: f32, mid: f32, high: f32, sr: f32) -> [f32; 2] {
-        let alpha_low = (2.0 * std::f32::consts::PI * 250.0 / sr).clamp(0.001, 0.99);
-        let alpha_high = (2.0 * std::f32::consts::PI * 2500.0 / sr).clamp(0.001, 0.99);
+    #[allow(clippy::too_many_arguments)]
+    pub fn process(
+        &mut self,
+        input: [f32; 2],
+        low: f32,
+        low_mid: f32,
+        hi_mid: f32,
+        hi: f32,
+        isolator_mode: bool,
+        sr: f32,
+    ) -> [f32; 2] {
+        let a_low = (TAU * 220.0 / sr).clamp(0.001, 0.99);
+        let a_mid = (TAU * 1100.0 / sr).clamp(0.001, 0.99);
+        let a_hi = (TAU * 3600.0 / sr).clamp(0.001, 0.99);
 
-        self.lp_l += alpha_low * (input[0] - self.lp_l);
-        self.hp_l += alpha_high * (input[0] - self.hp_l);
-        let high_sig_l = input[0] - self.hp_l;
-        let mid_sig_l = input[0] - self.lp_l - high_sig_l;
-        let out_l = self.lp_l * low + mid_sig_l * mid + high_sig_l * high;
+        let shape = |g: f32| -> f32 {
+            if isolator_mode {
+                if g <= 0.02 {
+                    0.0
+                } else {
+                    g.powf(1.35)
+                }
+            } else {
+                g
+            }
+        };
 
-        self.lp_r += alpha_low * (input[1] - self.lp_r);
-        self.hp_r += alpha_high * (input[1] - self.hp_r);
-        let high_sig_r = input[1] - self.hp_r;
-        let mid_sig_r = input[1] - self.lp_r - high_sig_r;
-        let out_r = self.lp_r * low + mid_sig_r * mid + high_sig_r * high;
+        let gl = shape(low);
+        let glm = shape(low_mid);
+        let ghm = shape(hi_mid);
+        let gh = shape(hi);
+
+        self.lp_low_l += a_low * (input[0] - self.lp_low_l);
+        self.lp_mid1_l += a_mid * (input[0] - self.lp_mid1_l);
+        self.hp_hi_l += a_hi * (input[0] - self.hp_hi_l);
+        let b_low_l = self.lp_low_l;
+        let b_lmid_l = self.lp_mid1_l - self.lp_low_l;
+        let b_hi_l = input[0] - self.hp_hi_l;
+        let b_hmid_l = input[0] - b_low_l - b_lmid_l - b_hi_l;
+        let out_l = b_low_l * gl + b_lmid_l * glm + b_hmid_l * ghm + b_hi_l * gh;
+
+        self.lp_low_r += a_low * (input[1] - self.lp_low_r);
+        self.lp_mid1_r += a_mid * (input[1] - self.lp_mid1_r);
+        self.hp_hi_r += a_hi * (input[1] - self.hp_hi_r);
+        let b_low_r = self.lp_low_r;
+        let b_lmid_r = self.lp_mid1_r - self.lp_low_r;
+        let b_hi_r = input[1] - self.hp_hi_r;
+        let b_hmid_r = input[1] - b_low_r - b_lmid_r - b_hi_r;
+        let out_r = b_low_r * gl + b_lmid_r * glm + b_hmid_r * ghm + b_hi_r * gh;
 
         [out_l, out_r]
     }
 }
 
-pub struct ColorFxFilter {
+/// Per-Channel Sound Color FX Processor (FILTER, SPACE, DUB ECHO, SWEEP, NOISE, CRUSH)
+pub struct ColorFxProcessor {
     z1_l: f32,
     z2_l: f32,
     z1_r: f32,
     z2_r: f32,
+    echo_buf: Vec<[f32; 2]>,
+    echo_pos: usize,
+    crush_hold: [f32; 2],
+    crush_cnt: usize,
+    noise_seed: u32,
 }
 
-impl ColorFxFilter {
+impl ColorFxProcessor {
     pub fn new() -> Self {
         Self {
             z1_l: 0.0,
             z2_l: 0.0,
             z1_r: 0.0,
             z2_r: 0.0,
+            echo_buf: vec![[0.0, 0.0]; 24000],
+            echo_pos: 0,
+            crush_hold: [0.0, 0.0],
+            crush_cnt: 0,
+            noise_seed: 0x1234_5678,
         }
     }
 
-    pub fn process(&mut self, input: [f32; 2], fx: f32, sr: f32) -> [f32; 2] {
-        if fx.abs() <= 0.02 {
+    pub fn process(
+        &mut self,
+        input: [f32; 2],
+        fx_type: ColorFxType,
+        knob: f32,
+        param: f32,
+        bpm: f32,
+        sr: f32,
+    ) -> [f32; 2] {
+        if knob.abs() <= 0.02 {
             return input;
         }
+        let amount = knob.abs().clamp(0.02, 1.0);
+        let p = param.clamp(0.0, 1.0);
 
-        let is_lpf = fx < 0.0;
-        let amount = fx.abs().clamp(0.02, 1.0);
-        let cutoff = if is_lpf {
-            18000.0 * (80.0_f32 / 18000.0).powf(amount)
-        } else {
-            30.0 * (6500.0_f32 / 30.0).powf(amount)
+        match fx_type {
+            ColorFxType::Filter => {
+                let is_lpf = knob < 0.0;
+                let cutoff = if is_lpf {
+                    18000.0 * (80.0_f32 / 18000.0).powf(amount)
+                } else {
+                    30.0 * (6500.0_f32 / 30.0).powf(amount)
+                }
+                .clamp(30.0, (sr * 0.45).min(18000.0));
+
+                let w0 = TAU * cutoff / sr;
+                let cos_w0 = w0.cos();
+                let sin_w0 = w0.sin();
+                let q = 0.8 + p * 3.2; // Parameter knob controls resonance
+                let alpha = sin_w0 / (2.0 * q);
+                let a0 = 1.0 + alpha;
+
+                let (b0, b1, b2) = if is_lpf {
+                    let b1 = (1.0 - cos_w0) / a0;
+                    (b1 * 0.5, b1, b1 * 0.5)
+                } else {
+                    let b1 = -(1.0 + cos_w0) / a0;
+                    (-b1 * 0.5, b1, -b1 * 0.5)
+                };
+                let a1 = (-2.0 * cos_w0) / a0;
+                let a2 = (1.0 - alpha) / a0;
+
+                let out_l = b0 * input[0] + self.z1_l;
+                self.z1_l = b1 * input[0] - a1 * out_l + self.z2_l;
+                self.z2_l = b2 * input[0] - a2 * out_l;
+
+                let out_r = b0 * input[1] + self.z1_r;
+                self.z1_r = b1 * input[1] - a1 * out_r + self.z2_r;
+                self.z2_r = b2 * input[1] - a2 * out_r;
+
+                [out_l.clamp(-1.5, 1.5), out_r.clamp(-1.5, 1.5)]
+            }
+            ColorFxType::Sweep => {
+                let center_hz = 140.0 * (6000.0_f32 / 140.0).powf(amount);
+                let w0 = TAU * center_hz.clamp(80.0, sr * 0.4) / sr;
+                let q = 1.2 + p * 4.0;
+                let alpha = w0.sin() / (2.0 * q);
+                let a0 = 1.0 + alpha;
+                let b0 = alpha / a0;
+                let b2 = -alpha / a0;
+                let a1 = (-2.0 * w0.cos()) / a0;
+                let a2 = (1.0 - alpha) / a0;
+
+                let bp_l = b0 * input[0] + self.z1_l;
+                self.z1_l = -a1 * bp_l + self.z2_l;
+                self.z2_l = b2 * input[0] - a2 * bp_l;
+
+                let bp_r = b0 * input[1] + self.z1_r;
+                self.z1_r = -a1 * bp_r + self.z2_r;
+                self.z2_r = b2 * input[1] - a2 * bp_r;
+
+                [
+                    (input[0] * (1.0 - amount * 0.6) + bp_l * (1.4 + p)).clamp(-1.5, 1.5),
+                    (input[1] * (1.0 - amount * 0.6) + bp_r * (1.4 + p)).clamp(-1.5, 1.5),
+                ]
+            }
+            ColorFxType::DubEcho | ColorFxType::Space => {
+                let len = self.echo_buf.len();
+                let d_samples = if fx_type == ColorFxType::DubEcho {
+                    ((60.0 / bpm.clamp(60.0, 220.0)) * 0.5 * sr) as usize
+                } else {
+                    (sr * (0.045 + p * 0.08)) as usize
+                }
+                .clamp(64, len - 2);
+                let r_pos = (self.echo_pos + len - d_samples) % len;
+                let d = self.echo_buf[r_pos];
+                let fb = 0.35 + p * 0.45;
+                self.echo_buf[self.echo_pos] = [
+                    (input[0] + d[0] * fb).clamp(-1.5, 1.5),
+                    (input[1] + d[1] * fb).clamp(-1.5, 1.5),
+                ];
+                self.echo_pos = (self.echo_pos + 1) % len;
+                [
+                    (input[0] + d[0] * amount * 0.85).clamp(-1.5, 1.5),
+                    (input[1] + d[1] * amount * 0.85).clamp(-1.5, 1.5),
+                ]
+            }
+            ColorFxType::Noise => {
+                self.noise_seed = self
+                    .noise_seed
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223);
+                let white = ((self.noise_seed >> 9) as f32 / (1u32 << 23) as f32) * 2.0 - 1.0;
+                // Filter white noise dengan knob sweep
+                let alpha = (0.02 + amount * 0.65).clamp(0.01, 0.9);
+                self.z1_l += alpha * (white - self.z1_l);
+                let n_gain = amount * (0.12 + p * 0.38);
+                [
+                    (input[0] + self.z1_l * n_gain).clamp(-1.5, 1.5),
+                    (input[1] - self.z1_l * n_gain).clamp(-1.5, 1.5),
+                ]
+            }
+            ColorFxType::Crush => {
+                let hold_step = (1.0 + amount * (6.0 + p * 22.0)) as usize;
+                if self.crush_cnt == 0 {
+                    let levels = (32.0 - amount * 26.0).max(3.0);
+                    self.crush_hold = [
+                        (input[0] * levels).round() / levels,
+                        (input[1] * levels).round() / levels,
+                    ];
+                }
+                self.crush_cnt = (self.crush_cnt + 1) % hold_step.max(1);
+                [
+                    input[0] * (1.0 - amount) + self.crush_hold[0] * amount,
+                    input[1] * (1.0 - amount) + self.crush_hold[1] * amount,
+                ]
+            }
         }
-        .clamp(30.0, (sr * 0.45).min(18000.0));
-
-        let w0 = 2.0 * std::f32::consts::PI * cutoff / sr;
-        let cos_w0 = w0.cos();
-        let sin_w0 = w0.sin();
-        let q = 1.45_f32;
-        let alpha = sin_w0 / (2.0 * q);
-        let a0 = 1.0 + alpha;
-
-        let (b0, b1, b2) = if is_lpf {
-            let b1 = (1.0 - cos_w0) / a0;
-            (b1 * 0.5, b1, b1 * 0.5)
-        } else {
-            let b1 = -(1.0 + cos_w0) / a0;
-            (-b1 * 0.5, b1, -b1 * 0.5)
-        };
-        let a1 = (-2.0 * cos_w0) / a0;
-        let a2 = (1.0 - alpha) / a0;
-
-        let out_l = b0 * input[0] + self.z1_l;
-        self.z1_l = b1 * input[0] - a1 * out_l + self.z2_l;
-        self.z2_l = b2 * input[0] - a2 * out_l;
-
-        let out_r = b0 * input[1] + self.z1_r;
-        self.z1_r = b1 * input[1] - a1 * out_r + self.z2_r;
-        self.z2_r = b2 * input[1] - a2 * out_r;
-
-        [out_l.clamp(-1.5, 1.5), out_r.clamp(-1.5, 1.5)]
     }
 }
 
@@ -363,34 +657,49 @@ pub struct DeckState {
     pub track: Option<Arc<TrackData>>,
     pub is_playing: bool,
     pub position: f64,
+    pub slip_position: f64,
     pub cue_position: f64,
     pub hot_cues: [Option<f64>; 8],
 
+    // CDJ-3000 Modes
+    pub master_tempo: bool,
+    pub slip_mode: bool,
+    pub vinyl_mode: bool,
+    pub vinyl_release_sec: f32,
+    pub key_shift: i32, // -6 .. +6 semitones
+
+    // Loop State
     pub loop_active: bool,
     pub loop_start: f64,
     pub loop_end: f64,
     pub loop_beats: f32,
 
+    // BPM & Tempo
     pub manual_bpm: f32,
     pub beat_offset_samples: f64,
     pub speed: f32,
     pub tempo_range: f32,
 
+    // DJM-A10 Channel Strip (4-Band EQ + Compressor + Color FX)
     pub trim: f32,
     pub volume: f32,
     pub eq_low: f32,
-    pub eq_mid: f32,
+    pub eq_low_mid: f32,
+    pub eq_hi_mid: f32,
     pub eq_high: f32,
+    pub compressor: f32,
     pub color_fx: f32,
     pub channel_peak: f32,
 
-    // Scratching Physics (Vinyl Touch + Velocity)
+    // Scratching Physics
     pub is_scratching: bool,
     pub scratch_velocity: f32,
     smoothed_scratch_vel: f32,
+    grain_phase: f32,
+    comp_env: f32,
 
-    eq_filter: EqFilter,
-    color_filter: ColorFxFilter,
+    eq_4band: FourBandEq,
+    color_proc: ColorFxProcessor,
 }
 
 impl DeckState {
@@ -399,8 +708,14 @@ impl DeckState {
             track: None,
             is_playing: false,
             position: 0.0,
+            slip_position: 0.0,
             cue_position: 0.0,
             hot_cues: [None; 8],
+            master_tempo: true,
+            slip_mode: false,
+            vinyl_mode: true,
+            vinyl_release_sec: 0.12,
+            key_shift: 0,
             loop_active: false,
             loop_start: 0.0,
             loop_end: 0.0,
@@ -412,15 +727,19 @@ impl DeckState {
             trim: 1.0,
             volume: 0.85,
             eq_low: 1.0,
-            eq_mid: 1.0,
+            eq_low_mid: 1.0,
+            eq_hi_mid: 1.0,
             eq_high: 1.0,
+            compressor: 0.0,
             color_fx: 0.0,
             channel_peak: 0.0,
             is_scratching: false,
             scratch_velocity: 0.0,
             smoothed_scratch_vel: 0.0,
-            eq_filter: EqFilter::new(),
-            color_filter: ColorFxFilter::new(),
+            grain_phase: 0.0,
+            comp_env: 0.0,
+            eq_4band: FourBandEq::new(),
+            color_proc: ColorFxProcessor::new(),
         }
     }
 
@@ -430,8 +749,10 @@ impl DeckState {
         self.track = Some(Arc::new(track));
         self.is_playing = false;
         self.position = 0.0;
+        self.slip_position = 0.0;
         self.cue_position = 0.0;
         self.hot_cues = [None; 8];
+        self.key_shift = 0;
         self.loop_active = false;
         self.loop_start = 0.0;
         self.loop_end = 0.0;
@@ -439,8 +760,10 @@ impl DeckState {
         self.is_scratching = false;
         self.scratch_velocity = 0.0;
         self.smoothed_scratch_vel = 0.0;
-        self.eq_filter = EqFilter::new();
-        self.color_filter = ColorFxFilter::new();
+        self.grain_phase = 0.0;
+        self.comp_env = 0.0;
+        self.eq_4band = FourBandEq::new();
+        self.color_proc = ColorFxProcessor::new();
     }
 
     pub fn effective_bpm(&self) -> f32 {
@@ -449,6 +772,18 @@ impl DeckState {
         } else {
             0.0
         }
+    }
+
+    pub fn displayed_key(&self) -> String {
+        let Some(track) = &self.track else {
+            return "--".to_string();
+        };
+        if self.key_shift == 0 {
+            return track.camelot_key.clone();
+        }
+        let is_major = track.camelot_key.ends_with('B');
+        let new_pc = ((track.pitch_class as i32 + self.key_shift).rem_euclid(12)) as u8;
+        pitch_class_to_camelot(new_pc, is_major)
     }
 
     pub fn samples_per_beat(&self) -> f64 {
@@ -463,6 +798,7 @@ impl DeckState {
         if self.is_playing {
             self.is_playing = false;
             self.position = self.cue_position;
+            self.slip_position = self.cue_position;
         } else {
             self.cue_position = self.position;
         }
@@ -480,7 +816,11 @@ impl DeckState {
             return;
         }
         if let Some(pos) = self.hot_cues[idx] {
-            self.position = pos.clamp(0.0, (track.samples.len().saturating_sub(1)) as f64);
+            let clamped = pos.clamp(0.0, (track.samples.len().saturating_sub(1)) as f64);
+            self.position = clamped;
+            if !self.slip_mode {
+                self.slip_position = clamped;
+            }
         } else {
             self.hot_cues[idx] = Some(self.position);
         }
@@ -497,6 +837,13 @@ impl DeckState {
         self.loop_start = self.position;
         self.loop_end = (self.position + len).min(max_len);
         self.loop_active = self.loop_end > self.loop_start + 100.0;
+    }
+
+    pub fn exit_loop(&mut self) {
+        self.loop_active = false;
+        if self.slip_mode {
+            self.position = self.slip_position;
+        }
     }
 
     pub fn halve_loop(&mut self) {
@@ -532,6 +879,9 @@ impl DeckState {
         let delta = self.samples_per_beat() * beats as f64;
         let max_len = (track.samples.len().saturating_sub(1)) as f64;
         self.position = (self.position + delta).clamp(0.0, max_len);
+        if !self.slip_mode {
+            self.slip_position = self.position;
+        }
         if self.loop_active {
             let loop_len = self.loop_end - self.loop_start;
             self.loop_start = (self.loop_start + delta).clamp(0.0, (max_len - loop_len).max(0.0));
@@ -539,7 +889,29 @@ impl DeckState {
         }
     }
 
-    fn next_sample(&mut self, output_sr: f32) -> [f32; 2] {
+    #[inline]
+    fn sample_interp(samples: &[[f32; 2]], pos: f64) -> [f32; 2] {
+        let max_idx = samples.len().saturating_sub(1);
+        let clamped = pos.clamp(0.0, max_idx as f64);
+        let idx = clamped as usize;
+        let frac = (clamped - idx as f64) as f32;
+        let s0 = samples[idx];
+        let s1 = samples.get(idx + 1).copied().unwrap_or(s0);
+        [
+            s0[0] + (s1[0] - s0[0]) * frac,
+            s0[1] + (s1[1] - s0[1]) * frac,
+        ]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn next_sample(
+        &mut self,
+        output_sr: f32,
+        four_band_mode: bool,
+        isolator_mode: bool,
+        color_type: ColorFxType,
+        color_param: f32,
+    ) -> [f32; 2] {
         let Some(track) = &self.track else {
             return [0.0, 0.0];
         };
@@ -547,7 +919,20 @@ impl DeckState {
             return [0.0, 0.0];
         }
 
-        // Smooth vinyl inertia / scratch velocity (zero click, authentic pitch sweep)
+        let max_idx = track.samples.len().saturating_sub(1);
+
+        // Slip Mode: ghost playhead terus berjalan di latar belakang
+        if self.is_playing {
+            let normal_step = (track.sample_rate as f64 / output_sr as f64) * self.speed as f64;
+            self.slip_position += normal_step.max(0.0);
+            if self.slip_position >= max_idx as f64 {
+                self.slip_position = 0.0;
+            }
+        } else {
+            self.slip_position = self.position;
+        }
+
+        // Vinyl brake / start inertia berdasarkan vinyl_release_sec
         let target_vel = if self.is_scratching {
             self.scratch_velocity
         } else if self.is_playing {
@@ -555,21 +940,19 @@ impl DeckState {
         } else {
             0.0
         };
-        let smooth_coeff = if self.is_scratching { 0.015 } else { 0.004 };
+        let release_samples = (self.vinyl_release_sec.clamp(0.01, 1.5) * output_sr).max(64.0);
+        let smooth_coeff = if self.is_scratching {
+            0.02
+        } else {
+            (4.0 / release_samples).clamp(0.0005, 0.05)
+        };
         self.smoothed_scratch_vel += smooth_coeff * (target_vel - self.smoothed_scratch_vel);
 
-        let active_rate = if self.is_scratching {
-            self.smoothed_scratch_vel
-        } else if self.is_playing {
-            self.smoothed_scratch_vel
-        } else if self.smoothed_scratch_vel.abs() > 0.015 {
-            self.smoothed_scratch_vel
-        } else {
+        let active_rate = self.smoothed_scratch_vel;
+        if active_rate.abs() < 0.004 && !self.is_playing {
             return [0.0, 0.0];
-        };
-
-        // Jika piringan ditahan diam (velocity ~ 0), keluarkan senyap seperti vinyl ditahan tangan
-        if active_rate.abs() < 0.005 {
+        }
+        if active_rate.abs() < 0.004 {
             return [0.0, 0.0];
         }
 
@@ -582,15 +965,36 @@ impl DeckState {
             self.position = self.loop_start + ((self.position - self.loop_end) % loop_len);
         }
 
-        let max_idx = track.samples.len().saturating_sub(1);
-        let idx = (self.position as usize).min(max_idx);
-        let frac = (self.position - idx as f64).clamp(0.0, 1.0) as f32;
-        let s0 = track.samples[idx];
-        let s1 = track.samples.get(idx + 1).copied().unwrap_or(s0);
-        let raw = [
-            (s0[0] + (s1[0] - s0[0]) * frac) * self.trim,
-            (s0[1] + (s1[1] - s0[1]) * frac) * self.trim,
-        ];
+        // Master Tempo (MT) & Key Shift Dual-Grain OLA Pitch Shifter
+        let semitone_ratio = 2.0_f32.powf(self.key_shift as f32 / 12.0);
+        let pitch_ratio = if self.is_scratching {
+            active_rate
+        } else if self.master_tempo {
+            semitone_ratio
+        } else {
+            active_rate * semitone_ratio
+        };
+
+        let use_grain = !self.is_scratching && (pitch_ratio - active_rate).abs() > 0.003;
+        let raw_stereo = if !use_grain {
+            Self::sample_interp(&track.samples, self.position)
+        } else {
+            let grain_len = 2048.0_f32;
+            let delta_rate = pitch_ratio - active_rate;
+            self.grain_phase = (self.grain_phase + delta_rate.abs() / grain_len).fract();
+            let p0 = self.grain_phase;
+            let p1 = (p0 + 0.5).fract();
+            let (off0, off1) = if delta_rate >= 0.0 {
+                (-grain_len + p0 * grain_len, -grain_len + p1 * grain_len)
+            } else {
+                (-p0 * grain_len, -p1 * grain_len)
+            };
+            let w0 = 0.5 * (1.0 - (TAU * p0).cos());
+            let w1 = 1.0 - w0;
+            let g0 = Self::sample_interp(&track.samples, self.position + off0 as f64);
+            let g1 = Self::sample_interp(&track.samples, self.position + off1 as f64);
+            [g0[0] * w0 + g1[0] * w1, g0[1] * w0 + g1[1] * w1]
+        };
 
         let step = (track.sample_rate as f64 / output_sr as f64) * active_rate as f64;
         self.position += step;
@@ -603,14 +1007,37 @@ impl DeckState {
             } else {
                 self.is_playing = false;
                 self.position = 0.0;
+                self.slip_position = 0.0;
                 self.smoothed_scratch_vel = 0.0;
             }
         }
 
+        let mut sig = [raw_stereo[0] * self.trim, raw_stereo[1] * self.trim];
+
+        // DJM-V10 Style Channel Compressor (upward punch + soft peak control)
+        if self.compressor > 0.01 {
+            let level = sig[0].abs().max(sig[1].abs());
+            self.comp_env = self.comp_env * 0.992 + level * 0.008;
+            let boost = 1.0 + self.compressor * (0.65 / (self.comp_env + 0.25)).min(1.65);
+            sig[0] = (sig[0] * boost).tanh();
+            sig[1] = (sig[1] * boost).tanh();
+        }
+
+        // 4-Band atau 3-Band EQ / Isolator
+        let (lm, hm) = if four_band_mode {
+            (self.eq_low_mid, self.eq_hi_mid)
+        } else {
+            (self.eq_low_mid, self.eq_low_mid)
+        };
         let eq_out = self
-            .eq_filter
-            .process(raw, self.eq_low, self.eq_mid, self.eq_high, output_sr);
-        let fx_out = self.color_filter.process(eq_out, self.color_fx, output_sr);
+            .eq_4band
+            .process(sig, self.eq_low, lm, hm, self.eq_high, isolator_mode, output_sr);
+
+        // Sound Color FX per Channel
+        let bpm = self.effective_bpm().max(70.0);
+        let fx_out =
+            self.color_proc
+                .process(eq_out, color_type, self.color_fx, color_param, bpm, output_sr);
 
         [fx_out[0] * self.volume, fx_out[1] * self.volume]
     }
@@ -619,14 +1046,32 @@ impl DeckState {
 pub struct MixerState {
     pub deck_a: DeckState,
     pub deck_b: DeckState,
-    pub fx1: FxUnit,
-    pub fx2: FxUnit,
+
+    // DJM-A10 EQ & Sound Color FX
+    pub four_band_mode: bool,
+    pub isolator_mode: bool,
+    pub color_fx_type: ColorFxType,
+    pub color_fx_param: f32,
+
+    // DJM-A10 Beat FX + Frequency Isolator
+    pub beat_fx: BeatFxUnit,
+
+    // DJM-V10 3-Band Master Isolator
+    pub master_iso_low: f32,
+    pub master_iso_mid: f32,
+    pub master_iso_hi: f32,
+
+    // Crossfader & Cue
     pub crossfader: f32,
+    pub xf_curve: CrossfaderCurve,
     pub master_volume: f32,
     pub local_monitor: bool,
+    pub cue_a: bool,
+    pub cue_b: bool,
     pub master_peak_l: f32,
     pub master_peak_r: f32,
 
+    // B2B Partner Stream
     pub partner_volume: f32,
     pub partner_peak: f32,
     pub partner_rx_buffer: VecDeque<[f32; 2]>,
@@ -640,11 +1085,20 @@ impl MixerState {
         Self {
             deck_a: DeckState::new(),
             deck_b: DeckState::new(),
-            fx1: FxUnit::new(FxType::Echo, FxTarget::Ch1),
-            fx2: FxUnit::new(FxType::Reverb, FxTarget::Ch2),
+            four_band_mode: true,
+            isolator_mode: false,
+            color_fx_type: ColorFxType::Filter,
+            color_fx_param: 0.5,
+            beat_fx: BeatFxUnit::new(),
+            master_iso_low: 1.0,
+            master_iso_mid: 1.0,
+            master_iso_hi: 1.0,
             crossfader: 0.0,
+            xf_curve: CrossfaderCurve::Smooth,
             master_volume: 0.9,
             local_monitor: true,
+            cue_a: false,
+            cue_b: false,
             master_peak_l: 0.0,
             master_peak_r: 0.0,
             partner_volume: 1.0,
@@ -723,8 +1177,8 @@ where
     let sr_u32 = config.sample_rate.0;
     let sample_rate = sr_u32 as f32;
     let half_sr = (sr_u32 / 2).max(16000);
-    let mut fx1_proc = FxProcessor::new(sr_u32 as usize);
-    let mut fx2_proc = FxProcessor::new(sr_u32 as usize);
+    let mut beat_fx_proc = BeatFxProcessor::new(sr_u32 as usize);
+    let mut master_iso = FourBandEq::new();
 
     device
         .build_output_stream(
@@ -738,8 +1192,18 @@ where
                 };
 
                 let norm_xf = (mixer.crossfader + 1.0) * 0.5;
-                let gain_a = ((1.0 - norm_xf) * std::f32::consts::FRAC_PI_2).sin();
-                let gain_b = (norm_xf * std::f32::consts::FRAC_PI_2).sin();
+                let (gain_a, gain_b) = match mixer.xf_curve {
+                    CrossfaderCurve::Thru => (1.0, 1.0),
+                    CrossfaderCurve::Smooth => (
+                        ((1.0 - norm_xf) * std::f32::consts::FRAC_PI_2).sin(),
+                        (norm_xf * std::f32::consts::FRAC_PI_2).sin(),
+                    ),
+                    CrossfaderCurve::Cut => (
+                        if norm_xf > 0.94 { 0.0 } else { 1.0 },
+                        if norm_xf < 0.06 { 0.0 } else { 1.0 },
+                    ),
+                };
+
                 let master = mixer.master_volume;
                 let mon_gain = if mixer.local_monitor { 1.0 } else { 0.0 };
                 let partner_vol = mixer.partner_volume;
@@ -749,8 +1213,15 @@ where
                     || mixer.deck_a.is_scratching
                     || mixer.deck_b.is_scratching;
 
-                let fx1 = mixer.fx1;
-                let fx2 = mixer.fx2;
+                let four_band = mixer.four_band_mode;
+                let iso_mode = mixer.isolator_mode;
+                let color_type = mixer.color_fx_type;
+                let color_param = mixer.color_fx_param;
+                let beat_fx = mixer.beat_fx;
+                let m_iso_l = mixer.master_iso_low;
+                let m_iso_m = mixer.master_iso_mid;
+                let m_iso_h = mixer.master_iso_hi;
+
                 let bpm_a = mixer.deck_a.effective_bpm();
                 let bpm_b = mixer.deck_b.effective_bpm();
                 let master_bpm = if mixer.deck_b.is_playing && bpm_b > 0.0 {
@@ -762,13 +1233,7 @@ where
                 } else {
                     128.0
                 };
-
-                let fx1_bpm = match fx1.target {
-                    FxTarget::Ch1 if bpm_a > 0.0 => bpm_a,
-                    FxTarget::Ch2 if bpm_b > 0.0 => bpm_b,
-                    _ => master_bpm,
-                };
-                let fx2_bpm = match fx2.target {
+                let fx_bpm = match beat_fx.target {
                     FxTarget::Ch1 if bpm_a > 0.0 => bpm_a,
                     FxTarget::Ch2 if bpm_b > 0.0 => bpm_b,
                     _ => master_bpm,
@@ -781,19 +1246,39 @@ where
                 let mut p_peak = 0.0_f32;
 
                 for frame in data.chunks_mut(channels) {
-                    let mut a = mixer.deck_a.next_sample(sample_rate);
-                    let mut b = mixer.deck_b.next_sample(sample_rate);
+                    let mut a = mixer.deck_a.next_sample(
+                        sample_rate,
+                        four_band,
+                        iso_mode,
+                        color_type,
+                        color_param,
+                    );
+                    let mut b = mixer.deck_b.next_sample(
+                        sample_rate,
+                        four_band,
+                        iso_mode,
+                        color_type,
+                        color_param,
+                    );
 
-                    // Channel-routed FX1 & FX2
-                    if fx1.target == FxTarget::Ch1 {
-                        a = fx1_proc.process(a, &fx1, fx1_bpm, sample_rate);
-                    } else if fx1.target == FxTarget::Ch2 {
-                        b = fx1_proc.process(b, &fx1, fx1_bpm, sample_rate);
-                    }
-                    if fx2.target == FxTarget::Ch1 {
-                        a = fx2_proc.process(a, &fx2, fx2_bpm, sample_rate);
-                    } else if fx2.target == FxTarget::Ch2 {
-                        b = fx2_proc.process(b, &fx2, fx2_bpm, sample_rate);
+                    match beat_fx.target {
+                        FxTarget::Ch1 => {
+                            a = beat_fx_proc.process(a, &beat_fx, fx_bpm, sample_rate);
+                        }
+                        FxTarget::Ch2 => {
+                            b = beat_fx_proc.process(b, &beat_fx, fx_bpm, sample_rate);
+                        }
+                        FxTarget::Ch12 => {
+                            let sum = beat_fx_proc.process(
+                                [a[0] + b[0], a[1] + b[1]],
+                                &beat_fx,
+                                fx_bpm,
+                                sample_rate,
+                            );
+                            a = [sum[0] * 0.5, sum[1] * 0.5];
+                            b = [sum[0] * 0.5, sum[1] * 0.5];
+                        }
+                        FxTarget::Master => {}
                     }
 
                     ch_a_peak = ch_a_peak.max(a[0].abs().max(a[1].abs()));
@@ -804,13 +1289,20 @@ where
                         (a[1] * gain_a + b[1] * gain_b) * master,
                     ];
 
-                    // Master-routed FX1 & FX2
-                    if fx1.target == FxTarget::Master {
-                        mix = fx1_proc.process(mix, &fx1, fx1_bpm, sample_rate);
+                    if beat_fx.target == FxTarget::Master {
+                        mix = beat_fx_proc.process(mix, &beat_fx, fx_bpm, sample_rate);
                     }
-                    if fx2.target == FxTarget::Master {
-                        mix = fx2_proc.process(mix, &fx2, fx2_bpm, sample_rate);
-                    }
+
+                    // DJM-V10 3-Band Master Isolator
+                    mix = master_iso.process(
+                        mix,
+                        m_iso_l,
+                        m_iso_m,
+                        m_iso_m,
+                        m_iso_h,
+                        true,
+                        sample_rate,
+                    );
 
                     let local_l = mix[0].clamp(-1.0, 1.0);
                     let local_r = mix[1].clamp(-1.0, 1.0);
@@ -972,15 +1464,13 @@ pub fn decode_audio_file(path: &Path, bpm_range: (f32, f32)) -> Result<TrackData
         }
     }
 
-    // Ekstraksi 3-Band RGB (Low < 220Hz, Mid 220..2400Hz, High > 2400Hz) + Sub-Kick Bandpass (48..125Hz)
     let sr = sample_rate as f32;
-    let alpha_low = (2.0 * std::f32::consts::PI * 220.0 / sr).clamp(0.001, 0.95);
-    let alpha_high = (2.0 * std::f32::consts::PI * 2400.0 / sr).clamp(0.001, 0.95);
+    let alpha_low = (TAU * 220.0 / sr).clamp(0.001, 0.95);
+    let alpha_high = (TAU * 2400.0 / sr).clamp(0.001, 0.95);
     let mut lp = 0.0_f32;
     let mut hp = 0.0_f32;
 
-    // Biquad Bandpass khusus fundamental Kick (80 Hz, Q = 1.2) agar terpisah dari off-beat bass
-    let w0_k = 2.0 * std::f32::consts::PI * 80.0 / sr;
+    let w0_k = TAU * 80.0 / sr;
     let alpha_k = w0_k.sin() / (2.0 * 1.2);
     let a0_k = 1.0 + alpha_k;
     let kb0 = alpha_k / a0_k;
@@ -1060,6 +1550,8 @@ pub fn decode_audio_file(path: &Path, bpm_range: (f32, f32)) -> Result<TrackData
         bpm_range,
     );
 
+    let (camelot_key, pitch_class) = detect_musical_key(&samples, sample_rate);
+
     let title = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1074,7 +1566,95 @@ pub fn decode_audio_file(path: &Path, bpm_range: (f32, f32)) -> Result<TrackData
         fine_rgb,
         base_bpm,
         first_beat_sample,
+        camelot_key,
+        pitch_class,
     })
+}
+
+fn pitch_class_to_camelot(pc: u8, is_major: bool) -> String {
+    const MINOR_CAMELOT: [&str; 12] = [
+        "5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A",
+    ];
+    const MAJOR_CAMELOT: [&str; 12] = [
+        "8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B",
+    ];
+    let idx = (pc % 12) as usize;
+    if is_major {
+        MAJOR_CAMELOT[idx].to_string()
+    } else {
+        MINOR_CAMELOT[idx].to_string()
+    }
+}
+
+/// Deteksi Kunci Musik (Camelot Wheel 1A..12B) menggunakan Goertzel Chroma Filterbank
+fn detect_musical_key(samples: &[[f32; 2]], sample_rate: u32) -> (String, u8) {
+    if samples.len() < sample_rate as usize * 4 {
+        return ("8A".to_string(), 9);
+    }
+
+    let step = 4usize;
+    let ds_sr = sample_rate as f32 / step as f32;
+    let start = samples.len() / 4;
+    let end = (start + sample_rate as usize * 30).min(samples.len());
+    let mono: Vec<f32> = samples[start..end]
+        .iter()
+        .step_by(step)
+        .map(|s| (s[0] + s[1]) * 0.5)
+        .collect();
+
+    if mono.len() < 2048 {
+        return ("8A".to_string(), 9);
+    }
+
+    let mut chroma = [0.0_f32; 12];
+    for midi in 48..=83 {
+        let freq = 440.0 * 2.0_f32.powf((midi as f32 - 69.0) / 12.0);
+        let w = TAU * freq / ds_sr;
+        let coeff = 2.0 * w.cos();
+        let mut s1 = 0.0_f32;
+        let mut s2 = 0.0_f32;
+        for &x in mono.iter().take(16384) {
+            let s0 = x + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        let power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0);
+        chroma[(midi % 12) as usize] += power.sqrt();
+    }
+
+    // Krumhansl-Schmuckler Key Profiles
+    const MAJOR_PROF: [f32; 12] = [
+        6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
+    ];
+    const MINOR_PROF: [f32; 12] = [
+        6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
+    ];
+
+    let mut best_score = f32::NEG_INFINITY;
+    let mut best_pc = 9u8;
+    let mut best_major = false;
+
+    for tonic in 0..12 {
+        let mut maj_s = 0.0_f32;
+        let mut min_s = 0.0_f32;
+        for i in 0..12 {
+            let c = chroma[(tonic + i) % 12];
+            maj_s += c * MAJOR_PROF[i];
+            min_s += c * MINOR_PROF[i];
+        }
+        if maj_s > best_score {
+            best_score = maj_s;
+            best_pc = tonic as u8;
+            best_major = true;
+        }
+        if min_s > best_score {
+            best_score = min_s;
+            best_pc = tonic as u8;
+            best_major = false;
+        }
+    }
+
+    (pitch_class_to_camelot(best_pc, best_major), best_pc)
 }
 
 fn fold_bpm_into_range(mut bpm: f32, (min_bpm, max_bpm): (f32, f32)) -> f32 {
@@ -1099,7 +1679,6 @@ fn detect_bpm_and_grid(
         return (tagged_bpm.unwrap_or(128.0), 0.0);
     }
 
-    // 1. Onset dominan dari fundamental Kick (48..130 Hz) + sedikit transien hi-hat/clap
     let mut onset = vec![0.0_f32; kick_env.len()];
     for i in 1..kick_env.len() {
         let dk = (kick_env[i] - kick_env[i - 1]).max(0.0);
@@ -1115,7 +1694,6 @@ fn detect_bpm_and_grid(
         sharp[i] = (onset[i] - mean * 1.2).max(0.0);
     }
 
-    // 2. Pilih jendela berdurasi 12 detik yang memiliki periodisitas kick paling kuat (drop)
     let win_len = (fine_rate * 12.0) as usize;
     let step = (fine_rate * 4.0) as usize;
     let margin = if sharp.len() > (fine_rate * 40.0) as usize {
@@ -1130,7 +1708,6 @@ fn detect_bpm_and_grid(
         let slice = &sharp[pos..pos + win_len];
         let e: f32 = slice.iter().map(|v| v * v).sum();
         if e > 0.0001 {
-            // Cek periodisitas kick (lag 62..135 = ~89..193 BPM)
             let mut best_acf = 0.0_f32;
             for lag in 62..=135 {
                 let mut dot = 0.0_f32;
@@ -1149,7 +1726,6 @@ fn detect_bpm_and_grid(
         windows.push((1.0, 0));
     }
 
-    // 3. Evaluasi Comb-Filter pada rentang penuh (75..198 BPM) untuk menemukan tempo fundamental asli
     let mut full_scores: Vec<(f32, f32)> = Vec::new();
     let mut bpm = 75.0_f32;
     while bpm <= 198.0 {
@@ -1188,7 +1764,6 @@ fn detect_bpm_and_grid(
         .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         .unwrap_or((128.0, 0.0));
 
-    // 4. Cek apakah 2x tempo (misal 180 BPM Funkot) memiliki pulse di setiap setengah periode
     let (_, main_win_start) = windows[0];
     let main_slice = &sharp[main_win_start..(main_win_start + win_len).min(sharp.len())];
 
@@ -1200,7 +1775,6 @@ fn detect_bpm_and_grid(
         }
     }
 
-    // Fine refinement ±0.5 BPM langkah 0.05 BPM
     let mut refined_bpm = chosen_bpm;
     let mut refined_best = 0.0_f32;
     let mut test_b = (chosen_bpm - 0.5).max(74.0);
@@ -1228,10 +1802,8 @@ fn detect_bpm_and_grid(
         test_b += 0.05;
     }
 
-    // Lipat tempo asli ke dalam BPM Range pilihan user (misal 180 -> 90 pada 78-155 Rekordbox)
     let mut final_bpm = fold_bpm_into_range(refined_bpm, bpm_range);
 
-    // Gunakan tagged_bpm hanya jika cocok dengan energi ritmis audio (menghindari tag ngawur)
     if let Some(tbpm) = tagged_bpm {
         if let Some(&(_, tag_score)) = full_scores
             .iter()
@@ -1243,7 +1815,6 @@ fn detect_bpm_and_grid(
         }
     }
 
-    // 5. Temukan fase beat pertama untuk garis Beatgrid
     let period = (fine_rate * 60.0) / final_bpm;
     let mut best_offset = 0.0_f32;
     let mut best_score = 0.0_f32;
