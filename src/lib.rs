@@ -380,7 +380,6 @@ fn brighten(col: Color32, delta: i16) -> Color32 {
 fn draw_chassis_panel(ui: &egui::Ui, rect: Rect, trim_col: Color32) {
     let p = ui.painter();
     p.rect_filled(rect, 6.0, Color32::from_rgb(24, 22, 21));
-    // Subtle dark brushed texture horizontal bands
     let rail_w = 5.0;
     p.rect_filled(
         Rect::from_min_size(rect.min, Vec2::new(rail_w, rect.height())),
@@ -395,9 +394,10 @@ fn draw_chassis_panel(ui: &egui::Ui, rect: Rect, trim_col: Color32) {
         3.0,
         Color32::from_rgb(76, 51, 33),
     );
-    p.rect_stroke(rect, 6.0, Stroke::new(1.3, trim_col));
+    p.rect_stroke(rect, 6.0, Stroke::new(1.3_f32, trim_col));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_hw_button_at(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -418,7 +418,7 @@ fn draw_hw_button_at(
     };
     let p = ui.painter();
     p.rect_filled(rect, 3.0, fill);
-    p.rect_stroke(rect, 3.0, Stroke::new(1.0, border));
+    p.rect_stroke(rect, 3.0, Stroke::new(1.0_f32, border));
     p.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -471,7 +471,6 @@ fn render_rotary_knob_at(
 
     let p = ui.painter();
 
-    // Radial hardware scale ticks (11 ticks)
     for t in 0..=10 {
         let ta = start_ang + (t as f32 / 10.0) * (end_ang - start_ang);
         let t_r = r + 3.0;
@@ -490,7 +489,6 @@ fn render_rotary_knob_at(
         );
     }
 
-    // Active value LED arc
     let def_norm = ((default_val - min_v) / (max_v - min_v).max(0.0001)).clamp(0.0, 1.0);
     let a_from = start_ang + def_norm.min(norm) * (end_ang - start_ang);
     let a_to = start_ang + def_norm.max(norm) * (end_ang - start_ang);
@@ -504,12 +502,11 @@ fn render_rotary_knob_at(
                     Pos2::new(center.x + t0.cos() * (r + 1.4), center.y + t0.sin() * (r + 1.4)),
                     Pos2::new(center.x + t1.cos() * (r + 1.4), center.y + t1.sin() * (r + 1.4)),
                 ],
-                Stroke::new(2.0, accent),
+                Stroke::new(2.0_f32, accent),
             );
         }
     }
 
-    // Metallic skirt + knurled cap
     p.circle_filled(center, r, Color32::from_rgb(12, 13, 16));
     let cap_col = if resp.hovered() || resp.dragged() {
         Color32::from_rgb(48, 50, 58)
@@ -520,10 +517,9 @@ fn render_rotary_knob_at(
     p.circle_stroke(
         center,
         r * 0.84,
-        Stroke::new(1.1, Color32::from_rgb(92, 95, 106)),
+        Stroke::new(1.1_f32, Color32::from_rgb(92, 95, 106)),
     );
 
-    // Pointer notch
     let notch_col = if (*value - default_val).abs() < 0.015 {
         Color32::WHITE
     } else {
@@ -540,7 +536,7 @@ fn render_rotary_knob_at(
                 center.y + cur_ang.sin() * (r * 0.82),
             ),
         ],
-        Stroke::new(2.0, notch_col),
+        Stroke::new(2.0_f32, notch_col),
     );
 
     if !label.is_empty() {
@@ -596,7 +592,6 @@ fn render_hardware_v_fader_at(
     let p = ui.painter();
     let cx = rect.center().x;
 
-    // Horizontal scale ticks
     for t in 0..=10 {
         let ty = track_top + (t as f32 / 10.0) * track_h;
         let is_mid = t == 5;
@@ -612,7 +607,7 @@ fn render_hardware_v_fader_at(
         };
         p.line_segment(
             [Pos2::new(cx - tick_w, ty), Pos2::new(cx + tick_w, ty)],
-            Stroke::new(if is_mid { 1.3 } else { 0.8 }, col),
+            Stroke::new(if is_mid { 1.3_f32 } else { 0.8_f32 }, col),
         );
     }
 
@@ -629,14 +624,12 @@ fn render_hardware_v_fader_at(
         }
     }
 
-    // Recessed fader slot
     p.rect_filled(
         Rect::from_center_size(Pos2::new(cx, rect.center().y), Vec2::new(4.0, track_h + 6.0)),
         2.0,
         Color32::from_rgb(7, 8, 10),
     );
 
-    // Hardware fader cap
     let norm = ((*value - min_v) / (max_v - min_v).max(0.0001)).clamp(0.0, 1.0);
     let cap_y = track_bot - norm * track_h;
     let cap_w = (rect.width() * 0.68).clamp(22.0, 38.0);
@@ -645,14 +638,21 @@ fn render_hardware_v_fader_at(
     p.rect_stroke(
         cap_rect,
         2.5,
-        Stroke::new(1.1, Color32::from_rgb(130, 134, 144)),
+        Stroke::new(1.1_f32, Color32::from_rgb(130, 134, 144)),
     );
     p.line_segment(
         [
             Pos2::new(cap_rect.left() + 2.0, cap_y),
             Pos2::new(cap_rect.right() - 2.0, cap_y),
         ],
-        Stroke::new(2.0, if center_detent && (norm - 0.5).abs() < 0.02 { accent } else { Color32::WHITE }),
+        Stroke::new(
+            2.0_f32,
+            if center_detent && (norm - 0.5).abs() < 0.02 {
+                accent
+            } else {
+                Color32::WHITE
+            },
+        ),
     );
 
     changed
@@ -696,7 +696,7 @@ fn render_hardware_h_crossfader_at(
         };
         p.line_segment(
             [Pos2::new(tx, cy - th), Pos2::new(tx, cy + th)],
-            Stroke::new(1.0, Color32::from_rgb(102, 98, 92)),
+            Stroke::new(1.0_f32, Color32::from_rgb(102, 98, 92)),
         );
     }
 
@@ -714,14 +714,14 @@ fn render_hardware_h_crossfader_at(
     p.rect_stroke(
         cap_rect,
         2.5,
-        Stroke::new(1.1, Color32::from_rgb(138, 142, 152)),
+        Stroke::new(1.1_f32, Color32::from_rgb(138, 142, 152)),
     );
     p.line_segment(
         [
             Pos2::new(cap_x, cap_rect.top() + 2.0),
             Pos2::new(cap_x, cap_rect.bottom() - 2.0),
         ],
-        Stroke::new(2.0, Color32::WHITE),
+        Stroke::new(2.0_f32, Color32::WHITE),
     );
 
     changed
@@ -730,7 +730,7 @@ fn render_hardware_h_crossfader_at(
 fn draw_led_meter_at(ui: &egui::Ui, rect: Rect, peak: f32, segs: usize) {
     let p = ui.painter();
     p.rect_filled(rect, 2.0, Color32::from_rgb(8, 9, 12));
-    p.rect_stroke(rect, 2.0, Stroke::new(0.6, Color32::from_rgb(40, 42, 48)));
+    p.rect_stroke(rect, 2.0, Stroke::new(0.6_f32, Color32::from_rgb(40, 42, 48)));
     let pad = 1.5;
     let inner_h = (rect.height() - pad * 2.0).max(4.0);
     let inner_w = (rect.width() - pad * 2.0).max(2.0);
@@ -769,14 +769,13 @@ fn draw_round_transport_btn_at(
     let c = rect.center();
     let r = rect.width().min(rect.height()) * 0.48;
 
-    // Outer recessed bezel
     p.circle_filled(c, r, Color32::from_rgb(12, 13, 16));
     let alpha = if lit || resp.hovered() { 255 } else { 155 };
     let glow = Color32::from_rgba_unmultiplied(ring_col.r(), ring_col.g(), ring_col.b(), alpha);
     p.circle_stroke(
         c,
         r - 2.0,
-        Stroke::new(if lit { 3.4 } else { 2.3 }, glow),
+        Stroke::new(if lit { 3.4_f32 } else { 2.3_f32 }, glow),
     );
     let cap_bg = if resp.is_pointer_button_down_on() {
         Color32::from_rgb(56, 58, 66)
@@ -1003,7 +1002,6 @@ impl eframe::App for NdeejayApp {
                     || mixer.deck_b.platter_velocity.abs() > 0.01
                     || mixer.partner_peak > 0.005;
 
-                // Full hardware studio console area
                 let (studio_rect, _) =
                     ui.allocate_exact_size(Vec2::new(avail_w, main_h), Sense::hover());
 
@@ -1318,16 +1316,17 @@ fn render_cdj3000_unit(
 
     let total_w = area.width();
     let total_h = area.height();
-    let p = ui.painter();
 
-    // 0. TOP DJ NAMEPLATE HEADER (like B2B Studio deck header pill)
+    // 0. TOP DJ NAMEPLATE HEADER
     let plate_h = 20.0;
     let plate_rect = Rect::from_min_size(area.min, Vec2::new(total_w, plate_h));
     let pill_w = (total_w * 0.44).clamp(140.0, 250.0);
     let pill_rect = Rect::from_center_size(plate_rect.center(), Vec2::new(pill_w, 16.0));
-    p.rect_filled(pill_rect, 3.0, Color32::from_rgb(12, 13, 16));
-    p.rect_stroke(pill_rect, 3.0, Stroke::new(1.0, accent));
-    p.text(
+    ui.painter()
+        .rect_filled(pill_rect, 3.0, Color32::from_rgb(12, 13, 16));
+    ui.painter()
+        .rect_stroke(pill_rect, 3.0, Stroke::new(1.0_f32, accent));
+    ui.painter().text(
         pill_rect.center(),
         egui::Align2::CENTER_CENTER,
         deck_header,
@@ -1361,14 +1360,18 @@ fn render_cdj3000_unit(
         dt,
     );
 
-    // Right Browse Column (Strict Exact Rects — ZERO clipping!)
-    let bp = ui.painter();
-    bp.rect_filled(browse_rect, 4.0, Color32::from_rgb(18, 17, 17));
-    bp.rect_stroke(browse_rect, 4.0, Stroke::new(0.8, Color32::from_rgb(48, 45, 42)));
+    // Right Browse Column
+    ui.painter()
+        .rect_filled(browse_rect, 4.0, Color32::from_rgb(18, 17, 17));
+    ui.painter().rect_stroke(
+        browse_rect,
+        4.0,
+        Stroke::new(0.8_f32, Color32::from_rgb(48, 45, 42)),
+    );
 
     let bi = browse_rect.shrink(5.0);
     let mut by = bi.top();
-    bp.text(
+    ui.painter().text(
         Pos2::new(bi.center().x, by + 6.0),
         egui::Align2::CENTER_CENTER,
         "BROWSE",
@@ -1377,7 +1380,6 @@ fn render_cdj3000_unit(
     );
     by += 13.0;
 
-    // Rotary Browse Encoder (drag up/down or left/right to scrub beats)
     let enc_h = (bi.height() * 0.34).clamp(40.0, 62.0);
     let enc_rect = Rect::from_min_size(Pos2::new(bi.left(), by), Vec2::new(bi.width(), enc_h));
     let enc_resp = ui.interact(enc_rect, Id::new((deck_key, "browse_enc")), Sense::drag());
@@ -1387,8 +1389,9 @@ fn render_cdj3000_unit(
     }
     let ec = enc_rect.center();
     let er = enc_rect.width().min(enc_rect.height()) * 0.42;
-    bp.circle_filled(ec, er, Color32::from_rgb(10, 11, 14));
-    bp.circle_filled(
+    ui.painter()
+        .circle_filled(ec, er, Color32::from_rgb(10, 11, 14));
+    ui.painter().circle_filled(
         ec,
         er * 0.84,
         if enc_resp.hovered() || enc_resp.dragged() {
@@ -1397,11 +1400,15 @@ fn render_cdj3000_unit(
             Color32::from_rgb(38, 40, 46)
         },
     );
-    bp.circle_stroke(ec, er * 0.84, Stroke::new(1.4, Color32::from_rgb(145, 148, 158)));
-    bp.circle_filled(ec, er * 0.25, Color32::from_rgb(20, 22, 26));
+    ui.painter().circle_stroke(
+        ec,
+        er * 0.84,
+        Stroke::new(1.4_f32, Color32::from_rgb(145, 148, 158)),
+    );
+    ui.painter()
+        .circle_filled(ec, er * 0.25, Color32::from_rgb(20, 22, 26));
     by += enc_h + 4.0;
 
-    // LOAD Button
     let load_rect = Rect::from_min_size(Pos2::new(bi.left(), by), Vec2::new(bi.width(), 22.0));
     if draw_hw_button_at(
         ui,
@@ -1419,7 +1426,6 @@ fn render_cdj3000_unit(
     }
     by += 26.0;
 
-    // MEM button
     let mem_rect = Rect::from_min_size(Pos2::new(bi.left(), by), Vec2::new(bi.width(), 19.0));
     if draw_hw_button_at(
         ui,
@@ -1437,7 +1443,6 @@ fn render_cdj3000_unit(
     }
     by += 22.0;
 
-    // <M | M> split 50/50
     let half_w = (bi.width() - 3.0) * 0.5;
     if draw_hw_button_at(
         ui,
@@ -1469,7 +1474,6 @@ fn render_cdj3000_unit(
     }
     by += 22.0;
 
-    // <G | G> Beatgrid Nudge split 50/50
     if by + 18.0 <= bi.bottom() {
         if draw_hw_button_at(
             ui,
@@ -1521,7 +1525,10 @@ fn render_cdj3000_unit(
     let pad_labels = ["A", "B", "C", "D", "E", "F", "G", "H"];
     for idx in 0..8 {
         let px = pads_rect.left() + lbl_w + pad_gap + idx as f32 * (pad_w + pad_gap);
-        let prect = Rect::from_min_size(Pos2::new(px, pads_rect.top() + 2.0), Vec2::new(pad_w, pads_h - 4.0));
+        let prect = Rect::from_min_size(
+            Pos2::new(px, pads_rect.top() + 2.0),
+            Vec2::new(pad_w, pads_h - 4.0),
+        );
         let is_set = deck.hot_cues[idx].is_some();
         let fill = if is_set {
             HOT_CUE_COLORS[idx]
@@ -1603,13 +1610,17 @@ fn render_cdj3000_unit(
     );
 
     // === LEFT COLUMN: BEAT LOOP + JUMP + SEARCH + BIG ROUND CUE & PLAY ===
-    let lp = ui.painter();
-    lp.rect_filled(left_rect, 4.0, Color32::from_rgb(18, 17, 17));
-    lp.rect_stroke(left_rect, 4.0, Stroke::new(0.8, Color32::from_rgb(44, 42, 40)));
+    ui.painter()
+        .rect_filled(left_rect, 4.0, Color32::from_rgb(18, 17, 17));
+    ui.painter().rect_stroke(
+        left_rect,
+        4.0,
+        Stroke::new(0.8_f32, Color32::from_rgb(44, 42, 40)),
+    );
     let li = left_rect.shrink(6.0);
     let mut ly = li.top();
 
-    lp.text(
+    ui.painter().text(
         Pos2::new(li.center().x, ly + 6.0),
         egui::Align2::CENTER_CENTER,
         "BEAT LOOP",
@@ -1618,7 +1629,6 @@ fn render_cdj3000_unit(
     );
     ly += 14.0;
 
-    // 2x3 Auto Beat Loop Grid
     let l_gap = 3.0;
     let lw3 = (li.width() - l_gap * 2.0) / 3.0;
     let loop_defs = [
@@ -1662,7 +1672,6 @@ fn render_cdj3000_unit(
     }
     ly += 49.0;
 
-    // Manual IN / OUT / EXIT
     for (i, lbl) in ["IN", "OUT", "EXIT"].iter().enumerate() {
         let brect = Rect::from_min_size(
             Pos2::new(li.left() + i as f32 * (lw3 + l_gap), ly),
@@ -1693,7 +1702,6 @@ fn render_cdj3000_unit(
     }
     ly += 22.0;
 
-    // ½X | 2X
     let lw2 = (li.width() - l_gap) * 0.5;
     if draw_hw_button_at(
         ui,
@@ -1725,8 +1733,7 @@ fn render_cdj3000_unit(
     }
     ly += 26.0;
 
-    // BEAT JUMP 2x2
-    lp.text(
+    ui.painter().text(
         Pos2::new(li.center().x, ly + 5.0),
         egui::Align2::CENTER_CENTER,
         "BEAT JUMP",
@@ -1759,8 +1766,7 @@ fn render_cdj3000_unit(
     }
     ly += 48.0;
 
-    // TRACK / SEARCH / TAP
-    lp.text(
+    ui.painter().text(
         Pos2::new(li.center().x, ly + 5.0),
         egui::Align2::CENTER_CENTER,
         "TRACK / SEARCH",
@@ -1823,7 +1829,6 @@ fn render_cdj3000_unit(
         }
     }
 
-    // Bottom Anchored Big Circular CUE & PLAY/PAUSE Buttons
     let btn_sz = ((li.width() - 10.0) * 0.5).clamp(48.0, 68.0);
     let btn_y = (li.bottom() - btn_sz - 2.0).max(ly + 28.0);
     let cue_rect = Rect::from_min_size(Pos2::new(li.left() + 2.0, btn_y), Vec2::splat(btn_sz));
@@ -1873,15 +1878,14 @@ fn render_cdj3000_unit(
         dt,
     );
 
-    let wp = ui.painter();
-    wp.text(
+    ui.painter().text(
         Pos2::new(wheel_area_rect.center().x, wheel_area_rect.bottom() - 16.0),
         egui::Align2::CENTER_CENTER,
         "TOP: SCRATCH • RING: PITCH BEND",
         egui::FontId::monospace(7.5),
         Color32::from_rgb(130, 128, 122),
     );
-    wp.text(
+    ui.painter().text(
         Pos2::new(wheel_area_rect.center().x, wheel_area_rect.bottom() - 5.0),
         egui::Align2::CENTER_CENTER,
         model_badge,
@@ -1889,14 +1893,17 @@ fn render_cdj3000_unit(
         Color32::from_rgb(190, 180, 165),
     );
 
-    // === RIGHT COLUMN: VINYL/CDJ + FEEL & BRAKE SIDE-BY-SIDE + PITCH FADER ===
-    let rp = ui.painter();
-    rp.rect_filled(right_rect, 4.0, Color32::from_rgb(18, 17, 17));
-    rp.rect_stroke(right_rect, 4.0, Stroke::new(0.8, Color32::from_rgb(44, 42, 40)));
+    // === RIGHT COLUMN: VINYL/CDJ + FEEL & BRAKE + PITCH FADER ===
+    ui.painter()
+        .rect_filled(right_rect, 4.0, Color32::from_rgb(18, 17, 17));
+    ui.painter().rect_stroke(
+        right_rect,
+        4.0,
+        Stroke::new(0.8_f32, Color32::from_rgb(44, 42, 40)),
+    );
     let ri = right_rect.shrink(5.0);
     let mut ry = ri.top();
 
-    // VINYL / CDJ Mode Toggle
     if draw_hw_button_at(
         ui,
         Rect::from_min_size(Pos2::new(ri.left(), ry), Vec2::new(ri.width(), 20.0)),
@@ -1921,7 +1928,6 @@ fn render_cdj3000_unit(
     }
     ry += 25.0;
 
-    // FEEL | BRAKE side by side (Strict 50/50 Rects — BOTH ALWAYS VISIBLE!)
     let knob_w = (ri.width() - 4.0) * 0.5;
     let knob_h = 46.0;
     render_rotary_knob_at(
@@ -1949,7 +1955,6 @@ fn render_cdj3000_unit(
     );
     ry += knob_h + 6.0;
 
-    // Tempo Range ±% | 0% Reset
     let rw2 = (ri.width() - 3.0) * 0.5;
     let range_lbl = format!("±{}%", (deck.tempo_range * 100.0).round() as u32);
     if draw_hw_button_at(
@@ -2000,7 +2005,6 @@ fn render_cdj3000_unit(
     }
     ry += 22.0;
 
-    // Hardware Pitch Fader (proportionally capped!)
     let bpm_btns_h = 24.0;
     let fader_h = (ri.bottom() - ry - bpm_btns_h - 4.0).clamp(80.0, 260.0);
     let fader_y = ry + ((ri.bottom() - ry - bpm_btns_h - fader_h) * 0.5).max(0.0);
@@ -2024,7 +2028,6 @@ fn render_cdj3000_unit(
         res.changed = true;
     }
 
-    // Bottom BPM ÷2 | ×2
     let bot_by = ri.bottom() - 20.0;
     if draw_hw_button_at(
         ui,
@@ -2076,9 +2079,13 @@ fn render_cdj3000_lcd_screen(
     changed: &mut bool,
     dt: f32,
 ) {
-    let p = ui.painter();
-    p.rect_filled(rect, 5.0, Color32::from_rgb(8, 10, 14));
-    p.rect_stroke(rect, 5.0, Stroke::new(1.6, Color32::from_rgb(60, 64, 72)));
+    ui.painter()
+        .rect_filled(rect, 5.0, Color32::from_rgb(8, 10, 14));
+    ui.painter().rect_stroke(
+        rect,
+        5.0,
+        Stroke::new(1.6_f32, Color32::from_rgb(60, 64, 72)),
+    );
 
     let inner = rect.shrink(6.0);
     let mut y = inner.top();
@@ -2109,7 +2116,6 @@ fn render_cdj3000_lcd_screen(
         *show_browser = !*show_browser;
     }
 
-    // 4-Beat Phase Meter Blocks at top-right of LCD
     let phase_w = 78.0;
     let active_beat = deck.track.as_ref().map(|track| {
         let bpm = deck.manual_bpm.max(40.0) as f64;
@@ -2131,10 +2137,9 @@ fn render_cdj3000_lcd_screen(
         } else {
             Color32::from_rgb(26, 30, 38)
         };
-        p.rect_filled(brect, 2.0, fill);
+        ui.painter().rect_filled(brect, 2.0, fill);
     }
 
-    // Title in between
     let title_rect = Rect::from_min_max(
         Pos2::new(browse_rect.right() + 6.0, y),
         Pos2::new(inner.right() - phase_w - 6.0, y + top_h),
@@ -2163,92 +2168,98 @@ fn render_cdj3000_lcd_screen(
     let wf_rect = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), wf_h));
     let wf_resp = ui.interact(wf_rect, Id::new((deck_key, "lcd_wf")), Sense::click_and_drag());
 
-    let wp = ui.painter_at(wf_rect);
-    wp.rect_filled(wf_rect, 2.0, Color32::from_rgb(5, 7, 10));
-    wp.rect_stroke(wf_rect, 2.0, Stroke::new(0.7, Color32::from_rgb(28, 32, 40)));
+    {
+        let wp = ui.painter_at(wf_rect);
+        wp.rect_filled(wf_rect, 2.0, Color32::from_rgb(5, 7, 10));
+        wp.rect_stroke(
+            wf_rect,
+            2.0,
+            Stroke::new(0.7_f32, Color32::from_rgb(28, 32, 40)),
+        );
 
-    // Center horizon guide line (visible even with no track loaded)
-    wp.line_segment(
-        [
-            Pos2::new(wf_rect.left(), wf_rect.center().y),
-            Pos2::new(wf_rect.right(), wf_rect.center().y),
-        ],
-        Stroke::new(0.7, Color32::from_rgb(24, 28, 36)),
-    );
+        wp.line_segment(
+            [
+                Pos2::new(wf_rect.left(), wf_rect.center().y),
+                Pos2::new(wf_rect.right(), wf_rect.center().y),
+            ],
+            Stroke::new(0.7_f32, Color32::from_rgb(24, 28, 36)),
+        );
 
-    if let Some(track) = &deck.track {
-        if !track.fine_rgb.is_empty() {
-            let window_secs = 7.0_f64;
-            let pts_per_sec = 200.0_f64;
-            let current_sec = deck.position / track.sample_rate as f64;
-            let start_sec = current_sec - window_secs * 0.5;
-            let total_bins = (window_secs * pts_per_sec) as usize;
-            let bar_w = wf_rect.width() / total_bins as f32;
-            let mid_y = wf_rect.center().y;
+        if let Some(track) = &deck.track {
+            if !track.fine_rgb.is_empty() {
+                let window_secs = 7.0_f64;
+                let pts_per_sec = 200.0_f64;
+                let current_sec = deck.position / track.sample_rate as f64;
+                let start_sec = current_sec - window_secs * 0.5;
+                let total_bins = (window_secs * pts_per_sec) as usize;
+                let bar_w = wf_rect.width() / total_bins as f32;
+                let mid_y = wf_rect.center().y;
 
-            for i in 0..total_bins {
-                let t = start_sec + (i as f64 / pts_per_sec);
-                if t < 0.0 {
-                    continue;
-                }
-                let bin_idx = (t * pts_per_sec) as usize;
-                if bin_idx >= track.fine_rgb.len() {
-                    break;
-                }
-                let band = track.fine_rgb[bin_idx];
-                let peak = band[0].max(band[1]).max(band[2]);
-                let h = (peak * wf_rect.height() * 0.46).max(1.0);
-                let x = wf_rect.left() + i as f32 * bar_w;
-                wp.line_segment(
-                    [Pos2::new(x, mid_y - h), Pos2::new(x, mid_y + h)],
-                    Stroke::new(bar_w.max(1.0), rekordbox_rgb_color(band)),
-                );
-            }
-
-            let bpm = deck.manual_bpm.max(40.0) as f64;
-            let beat_sec = 60.0 / bpm;
-            let offset_sec = deck.beat_offset_samples / track.sample_rate as f64;
-            let first_b = ((start_sec - offset_sec) / beat_sec).floor() as i64;
-            let last_b = ((start_sec + window_secs - offset_sec) / beat_sec).ceil() as i64;
-
-            for b in first_b..=last_b {
-                let bt = offset_sec + b as f64 * beat_sec;
-                if bt < 0.0 {
-                    continue;
-                }
-                let ratio = ((bt - start_sec) / window_secs) as f32;
-                if (0.0..=1.0).contains(&ratio) {
-                    let bx = wf_rect.left() + ratio * wf_rect.width();
-                    let is_downbeat = b.rem_euclid(4) == 0;
-                    let col = if is_downbeat {
-                        Color32::from_rgb(255, 70, 70)
-                    } else {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 110)
-                    };
+                for i in 0..total_bins {
+                    let t = start_sec + (i as f64 / pts_per_sec);
+                    if t < 0.0 {
+                        continue;
+                    }
+                    let bin_idx = (t * pts_per_sec) as usize;
+                    if bin_idx >= track.fine_rgb.len() {
+                        break;
+                    }
+                    let band = track.fine_rgb[bin_idx];
+                    let peak = band[0].max(band[1]).max(band[2]);
+                    let h = (peak * wf_rect.height() * 0.46).max(1.0);
+                    let x = wf_rect.left() + i as f32 * bar_w;
                     wp.line_segment(
-                        [Pos2::new(bx, wf_rect.top()), Pos2::new(bx, wf_rect.bottom())],
-                        Stroke::new(if is_downbeat { 1.6 } else { 1.0 }, col),
+                        [Pos2::new(x, mid_y - h), Pos2::new(x, mid_y + h)],
+                        Stroke::new(bar_w.max(1.0_f32), rekordbox_rgb_color(band)),
                     );
                 }
+
+                let bpm = deck.manual_bpm.max(40.0) as f64;
+                let beat_sec = 60.0 / bpm;
+                let offset_sec = deck.beat_offset_samples / track.sample_rate as f64;
+                let first_b = ((start_sec - offset_sec) / beat_sec).floor() as i64;
+                let last_b = ((start_sec + window_secs - offset_sec) / beat_sec).ceil() as i64;
+
+                for b in first_b..=last_b {
+                    let bt = offset_sec + b as f64 * beat_sec;
+                    if bt < 0.0 {
+                        continue;
+                    }
+                    let ratio = ((bt - start_sec) / window_secs) as f32;
+                    if (0.0..=1.0).contains(&ratio) {
+                        let bx = wf_rect.left() + ratio * wf_rect.width();
+                        let is_downbeat = b.rem_euclid(4) == 0;
+                        let col = if is_downbeat {
+                            Color32::from_rgb(255, 70, 70)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+                        };
+                        wp.line_segment(
+                            [Pos2::new(bx, wf_rect.top()), Pos2::new(bx, wf_rect.bottom())],
+                            Stroke::new(if is_downbeat { 1.6_f32 } else { 1.0_f32 }, col),
+                        );
+                    }
+                }
+            }
+        } else {
+            for g in 1..8 {
+                let gx = wf_rect.left() + (g as f32 / 8.0) * wf_rect.width();
+                wp.line_segment(
+                    [
+                        Pos2::new(gx, wf_rect.top() + 8.0),
+                        Pos2::new(gx, wf_rect.bottom() - 8.0),
+                    ],
+                    Stroke::new(0.8_f32, Color32::from_rgb(24, 28, 34)),
+                );
             }
         }
-    } else {
-        // Subtle standby grid lines
-        for g in 1..8 {
-            let gx = wf_rect.left() + (g as f32 / 8.0) * wf_rect.width();
-            wp.line_segment(
-                [Pos2::new(gx, wf_rect.top() + 8.0), Pos2::new(gx, wf_rect.bottom() - 8.0)],
-                Stroke::new(0.8, Color32::from_rgb(24, 28, 34)),
-            );
-        }
-    }
 
-    // Center red playhead
-    let cx = wf_rect.center().x;
-    wp.line_segment(
-        [Pos2::new(cx, wf_rect.top()), Pos2::new(cx, wf_rect.bottom())],
-        Stroke::new(2.0, Color32::from_rgb(255, 45, 45)),
-    );
+        let cx = wf_rect.center().x;
+        wp.line_segment(
+            [Pos2::new(cx, wf_rect.top()), Pos2::new(cx, wf_rect.bottom())],
+            Stroke::new(2.0_f32, Color32::from_rgb(255, 45, 45)),
+        );
+    }
 
     if wf_resp.dragged() && deck.track.is_some() {
         let dx = wf_resp.drag_delta().x;
@@ -2282,8 +2293,7 @@ fn render_cdj3000_lcd_screen(
     };
 
     let row_h = 21.0;
-    let rp = ui.painter();
-    rp.text(
+    ui.painter().text(
         Pos2::new(inner.left() + 2.0, y + row_h * 0.5),
         egui::Align2::LEFT_CENTER,
         format!(
@@ -2295,7 +2305,7 @@ fn render_cdj3000_lcd_screen(
         egui::FontId::monospace(12.5),
         Color32::WHITE,
     );
-    rp.text(
+    ui.painter().text(
         Pos2::new(inner.left() + 74.0, y + row_h * 0.5),
         egui::Align2::LEFT_CENTER,
         format!(
@@ -2307,16 +2317,15 @@ fn render_cdj3000_lcd_screen(
         Color32::GRAY,
     );
 
-    // BPM + KEY readout
     let bpm_x = inner.left() + 122.0;
-    rp.text(
+    ui.painter().text(
         Pos2::new(bpm_x, y + row_h * 0.5),
         egui::Align2::LEFT_CENTER,
         format!("{:.1}", deck.effective_bpm()),
         egui::FontId::monospace(12.5),
         accent,
     );
-    rp.text(
+    ui.painter().text(
         Pos2::new(bpm_x + 48.0, y + row_h * 0.5),
         egui::Align2::LEFT_CENTER,
         deck.displayed_key(),
@@ -2324,7 +2333,6 @@ fn render_cdj3000_lcd_screen(
         Color32::from_rgb(0, 230, 118),
     );
 
-    // Right-aligned strict-rect buttons: - | + | KSYNC | MST | Q | SLIP | MT | SYNC
     let mut rx = inner.right();
     let mut place_right = |ui: &mut egui::Ui, w: f32, tag: &str, lbl: &str, bg: Color32, fg: Color32| -> bool {
         rx -= w;
@@ -2460,7 +2468,11 @@ fn render_cdj3000_lcd_screen(
     let ov_resp = ui.interact(ov_rect, Id::new((deck_key, "lcd_ov")), Sense::click_and_drag());
     let ovp = ui.painter_at(ov_rect);
     ovp.rect_filled(ov_rect, 2.0, Color32::from_rgb(13, 16, 21));
-    ovp.rect_stroke(ov_rect, 2.0, Stroke::new(0.6, Color32::from_rgb(35, 39, 48)));
+    ovp.rect_stroke(
+        ov_rect,
+        2.0,
+        Stroke::new(0.6_f32, Color32::from_rgb(35, 39, 48)),
+    );
 
     if let Some(track) = &deck.track {
         let total_len = track.samples.len().max(1) as f64;
@@ -2473,7 +2485,7 @@ fn render_cdj3000_lcd_screen(
                 let x = ov_rect.left() + i as f32 * bar_w;
                 ovp.line_segment(
                     [Pos2::new(x, ov_rect.bottom()), Pos2::new(x, ov_rect.bottom() - h)],
-                    Stroke::new((bar_w * 0.85).max(1.0), rekordbox_rgb_color(band)),
+                    Stroke::new((bar_w * 0.85).max(1.0_f32), rekordbox_rgb_color(band)),
                 );
             }
         }
@@ -2494,14 +2506,14 @@ fn render_cdj3000_lcd_screen(
                 let hx = ov_rect.left() + (*pos / total_len) as f32 * ov_rect.width();
                 ovp.line_segment(
                     [Pos2::new(hx, ov_rect.top()), Pos2::new(hx, ov_rect.bottom())],
-                    Stroke::new(1.5, HOT_CUE_COLORS[idx]),
+                    Stroke::new(1.5_f32, HOT_CUE_COLORS[idx]),
                 );
             }
         }
         let px = ov_rect.left() + progress * ov_rect.width();
         ovp.line_segment(
             [Pos2::new(px, ov_rect.top()), Pos2::new(px, ov_rect.bottom())],
-            Stroke::new(2.0, Color32::WHITE),
+            Stroke::new(2.0_f32, Color32::WHITE),
         );
         if ov_resp.clicked() || ov_resp.dragged() {
             if let Some(pos) = ov_resp.interact_pointer_pos() {
@@ -2597,14 +2609,13 @@ fn render_cdj3000_jog_wheel(
     let p = ui.painter();
     let angle = deck.platter_visual_angle;
 
-    // 1. Heavy Outer Pitch-Bend Ring + 48 Knurled Grip Notches
     p.circle_filled(center, outer_r, Color32::from_rgb(12, 13, 16));
     let outer_col = if deck.jog_touch_zone == JogTouchZone::OuterRing {
         Color32::from_rgb(255, 193, 7)
     } else {
         Color32::from_rgb(70, 74, 82)
     };
-    p.circle_stroke(center, outer_r, Stroke::new(2.2, outer_col));
+    p.circle_stroke(center, outer_r, Stroke::new(2.2_f32, outer_col));
 
     for i in 0..48 {
         let a = angle + (i as f32 / 48.0) * TAU;
@@ -2616,31 +2627,29 @@ fn render_cdj3000_jog_wheel(
             center.x + a.cos() * (outer_r * 0.96),
             center.y + a.sin() * (outer_r * 0.96),
         );
-        p.line_segment([p0, p1], Stroke::new(1.5, Color32::from_rgb(44, 47, 54)));
+        p.line_segment([p0, p1], Stroke::new(1.5_f32, Color32::from_rgb(44, 47, 54)));
     }
 
-    // 2. Capacitive Top Vinyl Platter + Grooves + Illuminated LED Halo Ring
     p.circle_filled(center, top_platter_r, Color32::from_rgb(20, 22, 27));
     for g in [0.90, 0.82, 0.74, 0.66] {
         p.circle_stroke(
             center,
             top_platter_r * g,
-            Stroke::new(0.8, Color32::from_rgb(31, 34, 41)),
+            Stroke::new(0.8_f32, Color32::from_rgb(31, 34, 41)),
         );
     }
 
-    // Outer recessed LED halo
     let halo_col = if deck.jog_touch_zone == JogTouchZone::TopPlatter {
         Color32::from_rgba_unmultiplied(255, 255, 255, 140)
     } else {
         Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 70)
     };
-    p.circle_stroke(center, top_platter_r + 1.5, Stroke::new(4.5, halo_col));
+    p.circle_stroke(center, top_platter_r + 1.5, Stroke::new(4.5_f32, halo_col));
     p.circle_stroke(
         center,
         top_platter_r,
         Stroke::new(
-            2.4,
+            2.4_f32,
             if deck.jog_touch_zone == JogTouchZone::TopPlatter {
                 Color32::WHITE
             } else {
@@ -2649,7 +2658,6 @@ fn render_cdj3000_jog_wheel(
         ),
     );
 
-    // 36 Strobe Dots
     for i in 0..36 {
         let a = angle * 1.5 + (i as f32 / 36.0) * TAU;
         p.circle_filled(
@@ -2662,7 +2670,6 @@ fn render_cdj3000_jog_wheel(
         );
     }
 
-    // Rotating White Index Line
     let m0 = Pos2::new(
         center.x + angle.cos() * (lcd_r + 3.0),
         center.y + angle.sin() * (lcd_r + 3.0),
@@ -2671,9 +2678,8 @@ fn render_cdj3000_jog_wheel(
         center.x + angle.cos() * (top_platter_r * 0.89),
         center.y + angle.sin() * (top_platter_r * 0.89),
     );
-    p.line_segment([m0, m1], Stroke::new(3.2, Color32::WHITE));
+    p.line_segment([m0, m1], Stroke::new(3.2_f32, Color32::WHITE));
 
-    // Orange Cue Marker
     if let Some(track) = &deck.track {
         let cue_secs = deck.cue_position / track.sample_rate as f64;
         let cue_ang = (cue_secs as f32 * 0.5555 * TAU).rem_euclid(TAU);
@@ -2687,15 +2693,17 @@ fn render_cdj3000_jog_wheel(
         );
         p.line_segment(
             [c0, c1],
-            Stroke::new(2.2, Color32::from_rgb(255, 167, 38)),
+            Stroke::new(2.2_f32, Color32::from_rgb(255, 167, 38)),
         );
     }
 
-    // 3. Circular On-Jog HD LCD Center Screen
     p.circle_filled(center, lcd_r, Color32::from_rgb(7, 9, 12));
-    p.circle_stroke(center, lcd_r, Stroke::new(1.5, Color32::from_rgb(65, 72, 84)));
+    p.circle_stroke(
+        center,
+        lcd_r,
+        Stroke::new(1.5_f32, Color32::from_rgb(65, 72, 84)),
+    );
 
-    // Rotating Slipmat Arc
     for s in 0..12 {
         let a0 = angle + (s as f32 / 12.0) * (PI * 0.8);
         let a1 = angle + ((s + 1) as f32 / 12.0) * (PI * 0.8);
@@ -2710,7 +2718,7 @@ fn render_cdj3000_jog_wheel(
                     center.y + a1.sin() * (lcd_r * 0.86),
                 ),
             ],
-            Stroke::new(2.8, accent),
+            Stroke::new(2.8_f32, accent),
         );
     }
 
@@ -2755,12 +2763,11 @@ fn render_djm_a10_unit(
     status_dirty: &mut bool,
 ) {
     let total_w = area.width();
-    let p = ui.painter();
 
     // === HEADER BAR (24px) ===
     let hdr_h = 24.0;
     let hdr_rect = Rect::from_min_size(area.min, Vec2::new(total_w, hdr_h));
-    p.text(
+    ui.painter().text(
         Pos2::new(hdr_rect.left() + 4.0, hdr_rect.center().y),
         egui::Align2::LEFT_CENTER,
         "DJM-A10",
@@ -2857,19 +2864,19 @@ fn render_djm_a10_unit(
         Vec2::new(c4_w, strips_h),
     );
 
-    let p = ui.painter();
     for r in [r_cfx, r_ch1, r_ch2, r_mst] {
-        p.rect_filled(r, 4.0, Color32::from_rgb(18, 19, 22));
-        p.rect_stroke(r, 4.0, Stroke::new(0.9, Color32::from_rgb(48, 46, 50)));
+        ui.painter()
+            .rect_filled(r, 4.0, Color32::from_rgb(18, 19, 22));
+        ui.painter()
+            .rect_stroke(r, 4.0, Stroke::new(0.9_f32, Color32::from_rgb(48, 46, 50)));
     }
 
     // === COL 1: SOUND COLOR FX + PARTNER B2B + HEADPHONES ===
     {
         let ci = r_cfx.shrink(5.0);
-        let cp = ui.painter();
         let mut cy = ci.top();
 
-        cp.text(
+        ui.painter().text(
             Pos2::new(ci.center().x, cy + 7.0),
             egui::Align2::CENTER_CENTER,
             "COLOR FX",
@@ -2878,7 +2885,6 @@ fn render_djm_a10_unit(
         );
         cy += 15.0;
 
-        // 2x3 Color FX Button Grid
         let cg = 3.0;
         let cbw = (ci.width() - cg) * 0.5;
         let cbh = ((ci.height() * 0.24) / 3.0).clamp(20.0, 32.0);
@@ -2923,7 +2929,6 @@ fn render_djm_a10_unit(
         }
         cy += (cbh + cg) * 3.0 + 8.0;
 
-        // PARAM Big Knob
         let pk_h = (ci.height() * 0.16).clamp(48.0, 74.0);
         render_rotary_knob_at(
             ui,
@@ -2937,13 +2942,12 @@ fn render_djm_a10_unit(
         );
         cy += pk_h + 6.0;
 
-        // Divider + B2B Partner Stream Control (real mixer fields!)
-        cp.line_segment(
+        ui.painter().line_segment(
             [Pos2::new(ci.left() + 4.0, cy), Pos2::new(ci.right() - 4.0, cy)],
-            Stroke::new(0.8, Color32::from_rgb(48, 46, 50)),
+            Stroke::new(0.8_f32, Color32::from_rgb(48, 46, 50)),
         );
         cy += 6.0;
-        cp.text(
+        ui.painter().text(
             Pos2::new(ci.center().x, cy + 5.0),
             egui::Align2::CENTER_CENTER,
             "B2B RETURN",
@@ -2977,14 +2981,16 @@ fn render_djm_a10_unit(
         );
         cy += p_knob_h + 6.0;
 
-        // Divider + HEADPHONES (Anchored to bottom cleanly — MIX & LEVEL side-by-side!)
         let hp_block_h = 84.0;
         let hp_top = (ci.bottom() - hp_block_h).max(cy + 4.0);
-        cp.line_segment(
-            [Pos2::new(ci.left() + 4.0, hp_top), Pos2::new(ci.right() - 4.0, hp_top)],
-            Stroke::new(0.8, Color32::from_rgb(48, 46, 50)),
+        ui.painter().line_segment(
+            [
+                Pos2::new(ci.left() + 4.0, hp_top),
+                Pos2::new(ci.right() - 4.0, hp_top),
+            ],
+            Stroke::new(0.8_f32, Color32::from_rgb(48, 46, 50)),
         );
-        cp.text(
+        ui.painter().text(
             Pos2::new(ci.center().x, hp_top + 10.0),
             egui::Align2::CENTER_CENTER,
             "HEADPHONES",
@@ -3043,11 +3049,9 @@ fn render_djm_a10_unit(
     // === COL 4: MASTER / 3-BAND ISOLATOR / BEAT FX OLED / X-PAD / 3x3 FX MATRIX ===
     {
         let mi = r_mst.shrink(6.0);
-        let mp = ui.painter();
         let mut my = mi.top();
 
-        // Row 1: Title + Master Isolator On/Off
-        mp.text(
+        ui.painter().text(
             Pos2::new(mi.left() + 2.0, my + 8.0),
             egui::Align2::LEFT_CENTER,
             "MASTER ISOLATOR",
@@ -3078,7 +3082,6 @@ fn render_djm_a10_unit(
         }
         my += 20.0;
 
-        // Row 2: 3 Isolator Knobs (LOW | MID | HIGH) + Dual Master LED Meters (L/R)
         let meter_block_w = 24.0;
         let iso_area_w = (mi.width() - meter_block_w - 6.0).max(120.0);
         let ik_w = iso_area_w / 3.0;
@@ -3126,7 +3129,7 @@ fn render_djm_a10_unit(
             mixer.master_peak_r,
             12,
         );
-        mp.text(
+        ui.painter().text(
             Pos2::new(m_left_x + 11.0, my + ik_h - 2.0),
             egui::Align2::CENTER_CENTER,
             "L  R",
@@ -3135,7 +3138,6 @@ fn render_djm_a10_unit(
         );
         my += ik_h + 8.0;
 
-        // Beat FX OLED Display (Wide, crisp, zero clipping!)
         let bpm_a = mixer.deck_a.effective_bpm();
         let bpm_b = mixer.deck_b.effective_bpm();
         let oled_bpm = match mixer.beat_fx.target {
@@ -3148,59 +3150,66 @@ fn render_djm_a10_unit(
         };
         let oled_h = 48.0;
         let oled_rect = Rect::from_min_size(Pos2::new(mi.left(), my), Vec2::new(mi.width(), oled_h));
-        let op = ui.painter();
-        op.rect_filled(oled_rect, 4.0, Color32::from_rgb(5, 7, 10));
-        op.rect_stroke(
-            oled_rect,
-            4.0,
-            Stroke::new(
-                1.2,
-                if mixer.beat_fx.enabled {
-                    Color32::from_rgb(255, 193, 7)
-                } else {
-                    Color32::from_rgb(65, 70, 82)
-                },
-            ),
-        );
-        op.text(
-            Pos2::new(oled_rect.left() + 8.0, oled_rect.top() + 13.0),
-            egui::Align2::LEFT_CENTER,
-            mixer.beat_fx.fx_type.label(),
-            egui::FontId::monospace(12.5),
-            Color32::from_rgb(255, 193, 7),
-        );
-        op.text(
-            Pos2::new(oled_rect.right() - 8.0, oled_rect.top() + 13.0),
-            egui::Align2::RIGHT_CENTER,
-            format!("{:.1} BPM", oled_bpm),
-            egui::FontId::monospace(9.5),
-            Color32::from_rgb(0, 229, 255),
-        );
-        op.text(
-            Pos2::new(oled_rect.left() + 8.0, oled_rect.top() + 29.0),
-            egui::Align2::LEFT_CENTER,
-            format!("BEAT {:.3}  •  CH {}", mixer.beat_fx.beat_div, mixer.beat_fx.target.label()),
-            egui::FontId::monospace(8.5),
-            Color32::WHITE,
-        );
-        // Depth progress bar inside OLED
-        let bar_rect = Rect::from_min_max(
-            Pos2::new(oled_rect.left() + 8.0, oled_rect.bottom() - 8.0),
-            Pos2::new(oled_rect.right() - 8.0, oled_rect.bottom() - 4.0),
-        );
-        op.rect_filled(bar_rect, 2.0, Color32::from_rgb(24, 28, 36));
-        op.rect_filled(
-            Rect::from_min_size(
-                bar_rect.min,
-                Vec2::new(bar_rect.width() * mixer.beat_fx.depth.clamp(0.0, 1.0), bar_rect.height()),
-            ),
-            2.0,
-            Color32::from_rgb(255, 193, 7),
-        );
+        {
+            let op = ui.painter();
+            op.rect_filled(oled_rect, 4.0, Color32::from_rgb(5, 7, 10));
+            op.rect_stroke(
+                oled_rect,
+                4.0,
+                Stroke::new(
+                    1.2_f32,
+                    if mixer.beat_fx.enabled {
+                        Color32::from_rgb(255, 193, 7)
+                    } else {
+                        Color32::from_rgb(65, 70, 82)
+                    },
+                ),
+            );
+            op.text(
+                Pos2::new(oled_rect.left() + 8.0, oled_rect.top() + 13.0),
+                egui::Align2::LEFT_CENTER,
+                mixer.beat_fx.fx_type.label(),
+                egui::FontId::monospace(12.5),
+                Color32::from_rgb(255, 193, 7),
+            );
+            op.text(
+                Pos2::new(oled_rect.right() - 8.0, oled_rect.top() + 13.0),
+                egui::Align2::RIGHT_CENTER,
+                format!("{:.1} BPM", oled_bpm),
+                egui::FontId::monospace(9.5),
+                Color32::from_rgb(0, 229, 255),
+            );
+            op.text(
+                Pos2::new(oled_rect.left() + 8.0, oled_rect.top() + 29.0),
+                egui::Align2::LEFT_CENTER,
+                format!(
+                    "BEAT {:.3}  •  CH {}",
+                    mixer.beat_fx.beat_div,
+                    mixer.beat_fx.target.label()
+                ),
+                egui::FontId::monospace(8.5),
+                Color32::WHITE,
+            );
+            let bar_rect = Rect::from_min_max(
+                Pos2::new(oled_rect.left() + 8.0, oled_rect.bottom() - 8.0),
+                Pos2::new(oled_rect.right() - 8.0, oled_rect.bottom() - 4.0),
+            );
+            op.rect_filled(bar_rect, 2.0, Color32::from_rgb(24, 28, 36));
+            op.rect_filled(
+                Rect::from_min_size(
+                    bar_rect.min,
+                    Vec2::new(
+                        bar_rect.width() * mixer.beat_fx.depth.clamp(0.0, 1.0),
+                        bar_rect.height(),
+                    ),
+                ),
+                2.0,
+                Color32::from_rgb(255, 193, 7),
+            );
+        }
         my += oled_h + 7.0;
 
-        // Interactive X-PAD Touch Ribbon
-        mp.text(
+        ui.painter().text(
             Pos2::new(mi.center().x, my + 4.0),
             egui::Align2::CENTER_CENTER,
             "X-PAD BEAT",
@@ -3247,7 +3256,6 @@ fn render_djm_a10_unit(
         }
         my += 28.0;
 
-        // FX Frequency Isolator (LOW | MID | HI)
         let fw3 = (mi.width() - 6.0) / 3.0;
         for (i, (lbl, flag)) in [
             ("FX LOW", &mut mixer.beat_fx.freq_low),
@@ -3282,8 +3290,7 @@ fn render_djm_a10_unit(
         }
         my += 26.0;
 
-        // 3x3 Beat FX Selector Matrix (All 9 effects directly selectable!)
-        mp.text(
+        ui.painter().text(
             Pos2::new(mi.center().x, my + 4.0),
             egui::Align2::CENTER_CENTER,
             "BEAT FX SELECT",
@@ -3329,7 +3336,6 @@ fn render_djm_a10_unit(
         }
         my += (fx_bh + 3.0) * 3.0 + 6.0;
 
-        // Channel Select Row (1 | 2 | 1+2 | MST)
         let cw4 = (mi.width() - 9.0) / 4.0;
         for (i, target) in [FxTarget::Ch1, FxTarget::Ch2, FxTarget::Ch12, FxTarget::Master]
             .iter()
@@ -3360,7 +3366,6 @@ fn render_djm_a10_unit(
             }
         }
 
-        // Bottom Controls of Col 4: DEPTH Knob | TAP Circle | BIG FX ON/OFF (Strictly 3 exact rects!)
         let foot_h = (mi.bottom() - (my + 26.0)).clamp(52.0, 74.0);
         let foot_y = mi.bottom() - foot_h;
         let depth_w = mi.width() * 0.34;
@@ -3432,13 +3437,17 @@ fn render_djm_a10_unit(
     }
 
     // === BOTTOM BAY: HARDWARE CROSSFADER + B2B BOOTH SYNC + CHAT ===
-    let bp = ui.painter();
-    bp.rect_filled(bot_rect, 4.0, Color32::from_rgb(17, 18, 21));
-    bp.rect_stroke(bot_rect, 4.0, Stroke::new(0.8, Color32::from_rgb(44, 44, 48)));
+    ui.painter()
+        .rect_filled(bot_rect, 4.0, Color32::from_rgb(17, 18, 21));
+    ui.painter().rect_stroke(
+        bot_rect,
+        4.0,
+        Stroke::new(0.8_f32, Color32::from_rgb(44, 44, 48)),
+    );
 
     let bi = bot_rect.shrink2(Vec2::new(8.0, 4.0));
     let xf_row_h = 24.0;
-    bp.text(
+    ui.painter().text(
         Pos2::new(bi.left() + 6.0, bi.top() + xf_row_h * 0.5),
         egui::Align2::CENTER_CENTER,
         "A",
@@ -3450,7 +3459,7 @@ fn render_djm_a10_unit(
         Vec2::new((bi.width() - 78.0).max(80.0), xf_row_h),
     );
     render_hardware_h_crossfader_at(ui, xf_rect, Id::new("mix_xf"), &mut mixer.crossfader);
-    bp.text(
+    ui.painter().text(
         Pos2::new(xf_rect.right() + 10.0, bi.top() + xf_row_h * 0.5),
         egui::Align2::CENTER_CENTER,
         "B",
@@ -3472,7 +3481,6 @@ fn render_djm_a10_unit(
         mixer.crossfader = 0.0;
     }
 
-    // Row 2: B2B Partner Status + Last Chat Line + SYNC B2B
     let s_y = bi.top() + 27.0;
     let status_txt = if let Some(last) = chat_log.last() {
         format!("● {last}")
@@ -3486,7 +3494,8 @@ fn render_djm_a10_unit(
     } else {
         Color32::from_rgb(160, 165, 175)
     };
-    let status_clip = Rect::from_min_size(Pos2::new(bi.left(), s_y), Vec2::new(bi.width() - 68.0, 16.0));
+    let status_clip =
+        Rect::from_min_size(Pos2::new(bi.left(), s_y), Vec2::new(bi.width() - 68.0, 16.0));
     ui.painter_at(status_clip).text(
         Pos2::new(status_clip.left() + 2.0, status_clip.center().y),
         egui::Align2::LEFT_CENTER,
@@ -3520,22 +3529,19 @@ fn render_djm_a10_unit(
         }
     }
 
-    // Row 3: Booth Chat Input + Unclipped Kirim Button
     let chat_y = bi.bottom() - 21.0;
     let send_w = 50.0;
     let edit_rect = Rect::from_min_size(
         Pos2::new(bi.left(), chat_y),
         Vec2::new((bi.width() - send_w - 5.0).max(80.0), 20.0),
     );
-    let mut enter_pressed = false;
-    ui.allocate_ui_at_rect(edit_rect, |ui| {
-        let resp = ui.add(
-            egui::TextEdit::singleline(chat_input)
-                .desired_width(edit_rect.width())
-                .hint_text("Booth chat..."),
-        );
-        enter_pressed = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    });
+    let edit_resp = ui.put(
+        edit_rect,
+        egui::TextEdit::singleline(chat_input)
+            .desired_width(edit_rect.width())
+            .hint_text("Booth chat..."),
+    );
+    let enter_pressed = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     let send_clicked = draw_hw_button_at(
         ui,
         Rect::from_min_size(Pos2::new(bi.right() - send_w, chat_y), Vec2::new(send_w, 20.0)),
@@ -3572,11 +3578,9 @@ fn render_djm_a10_channel_at(
     four_band_mode: bool,
 ) {
     let ci = rect.shrink(4.0);
-    let cp = ui.painter();
     let mut y = ci.top();
 
-    // Header
-    cp.text(
+    ui.painter().text(
         Pos2::new(ci.center().x, y + 8.0),
         egui::Align2::CENTER_CENTER,
         format!("CH {ch_num}"),
@@ -3585,13 +3589,17 @@ fn render_djm_a10_channel_at(
     );
     y += 18.0;
 
-    // 7 Rotary Knobs scaled cleanly to fill height without giant void
     let knob_count = if four_band_mode { 7 } else { 6 };
-    let fixed_bottom_h = 20.0 + 24.0 + 18.0; // Kill + CUE + Assign
+    let fixed_bottom_h = 20.0 + 24.0 + 18.0;
     let avail_after_fixed = (ci.bottom() - y - fixed_bottom_h).max(180.0);
     let knob_h = ((avail_after_fixed * 0.62) / knob_count as f32).clamp(32.0, 56.0);
 
-    let mut draw_ch_knob = |tag: &str, label: &str, val: &mut f32, range: std::ops::RangeInclusive<f32>, def: f32, col: Color32| {
+    let mut draw_ch_knob = |tag: &str,
+                            label: &str,
+                            val: &mut f32,
+                            range: std::ops::RangeInclusive<f32>,
+                            def: f32,
+                            col: Color32| {
         render_rotary_knob_at(
             ui,
             Rect::from_min_size(Pos2::new(ci.left(), y), Vec2::new(ci.width(), knob_h)),
@@ -3638,7 +3646,6 @@ fn render_djm_a10_channel_at(
 
     y += 2.0;
 
-    // EQ Kill Micro-Buttons (KH | KM | KL)
     let kw3 = (ci.width() - 4.0) / 3.0;
     for (i, (lbl, flag)) in [
         ("KH", &mut deck.kill_hi),
@@ -3673,7 +3680,6 @@ fn render_djm_a10_channel_at(
     }
     y += 19.0;
 
-    // Illuminated CUE Button
     let cue_rect = Rect::from_min_size(
         Pos2::new(ci.left() + 4.0, y),
         Vec2::new(ci.width() - 8.0, 20.0),
@@ -3706,7 +3712,6 @@ fn render_djm_a10_channel_at(
     }
     y += 24.0;
 
-    // Proportional Hardware Channel Fader + 14-Segment Peak LED Meter
     let assign_h = 16.0;
     let rem_h = (ci.bottom() - y - assign_h - 4.0).max(56.0);
     let fader_h = rem_h.clamp(70.0, 215.0);
@@ -3714,7 +3719,10 @@ fn render_djm_a10_channel_at(
     let meter_w = 9.0;
     let fader_w = (ci.width() - meter_w - 6.0).clamp(38.0, 68.0);
 
-    let fader_rect = Rect::from_min_size(Pos2::new(ci.left() + 1.0, fader_y), Vec2::new(fader_w, fader_h));
+    let fader_rect = Rect::from_min_size(
+        Pos2::new(ci.left() + 1.0, fader_y),
+        Vec2::new(fader_w, fader_h),
+    );
     render_hardware_v_fader_at(
         ui,
         fader_rect,
@@ -3732,8 +3740,7 @@ fn render_djm_a10_channel_at(
     );
     draw_led_meter_at(ui, meter_rect, deck.channel_peak, 14);
 
-    // Bottom Crossfader Assign Indicator
-    cp.text(
+    ui.painter().text(
         Pos2::new(ci.center().x, ci.bottom() - 7.0),
         egui::Align2::CENTER_CENTER,
         format!("◀ {assign_lbl} ▶"),
