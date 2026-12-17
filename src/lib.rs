@@ -28,6 +28,17 @@ const BPM_RANGES: [(&str, (f32, f32)); 3] = [
     ("85-205 (Wide)", (85.0, 205.0)),
 ];
 
+const MONITOR_ZOOMS: [f64; 4] = [4.0, 6.0, 8.0, 12.0];
+
+#[derive(Clone)]
+struct BrowserEntry {
+    path: PathBuf,
+    title: String,
+    title_lower: String,
+    ext: String,
+    size_label: String,
+}
+
 pub fn run_app(options: eframe::NativeOptions) -> eframe::Result {
     eframe::run_native(
         "ndeejay — CDJ-3000 × DJM-A10 Pro DJ Link",
@@ -70,9 +81,12 @@ struct NdeejayApp {
     last_jog_angle_a: Option<f32>,
     last_jog_angle_b: Option<f32>,
 
+    show_monitor_wave: bool,
+    monitor_zoom_idx: usize,
+
     show_browser: bool,
     browser_dir: String,
-    browser_files: Vec<PathBuf>,
+    browser_entries: Vec<BrowserEntry>,
     browser_search: String,
 
     dj_name: String,
@@ -101,7 +115,7 @@ impl NdeejayApp {
             Ok(engine) => Self {
                 engine: Some(engine),
                 status_msg:
-                    "PRO DJ LINK READY — Top Platter: Scratch & Backspin | Outer Ring: Pitch Bend | Double-click knob/fader: Reset"
+                    "PRO DJ LINK READY — Top Platter: Scratch | Outer Ring: Pitch Bend | Monitor Wave: Drag untuk Beatalign / Shift+Drag untuk Geser Grid"
                         .to_string(),
                 bpm_range_idx: 0,
                 tap_times_a: Vec::new(),
@@ -111,9 +125,11 @@ impl NdeejayApp {
                 del_cue_b: false,
                 last_jog_angle_a: None,
                 last_jog_angle_b: None,
+                show_monitor_wave: true,
+                monitor_zoom_idx: 2, // 8s default window
                 show_browser: true,
                 browser_dir: default_dir,
-                browser_files: Vec::new(),
+                browser_entries: Vec::new(),
                 browser_search: String::new(),
                 dj_name: "DJ 1".to_string(),
                 relay_url: "ws://127.0.0.1:3000".to_string(),
@@ -141,9 +157,11 @@ impl NdeejayApp {
                 del_cue_b: false,
                 last_jog_angle_a: None,
                 last_jog_angle_b: None,
+                show_monitor_wave: true,
+                monitor_zoom_idx: 2,
                 show_browser: true,
                 browser_dir: default_dir,
-                browser_files: Vec::new(),
+                browser_entries: Vec::new(),
                 browser_search: String::new(),
                 dj_name: "DJ 1".to_string(),
                 relay_url: "ws://127.0.0.1:3000".to_string(),
@@ -173,7 +191,7 @@ impl NdeejayApp {
     }
 
     fn scan_audio_directory(&mut self) {
-        let mut found = Vec::new();
+        let mut found: Vec<PathBuf> = Vec::new();
         let search_dirs = if cfg!(target_os = "android")
             && self.browser_dir == "/storage/emulated/0/Music"
         {
@@ -204,7 +222,36 @@ impl NdeejayApp {
         }
         found.sort();
         found.dedup();
-        self.browser_files = found;
+
+        self.browser_entries = found
+            .into_iter()
+            .map(|path| {
+                let title = path
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Unknown")
+                    .to_string();
+                let title_lower = title.to_lowercase();
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("AUD")
+                    .to_uppercase();
+                let size_label = std::fs::metadata(&path)
+                    .map(|m| {
+                        let mb = m.len() as f64 / (1024.0 * 1024.0);
+                        format!("{mb:.1} MB")
+                    })
+                    .unwrap_or_else(|_| "-".to_string());
+                BrowserEntry {
+                    path,
+                    title,
+                    title_lower,
+                    ext,
+                    size_label,
+                }
+            })
+            .collect();
     }
 
     fn load_path_to_deck(&mut self, path: &Path, is_deck_a: bool) {
@@ -312,8 +359,10 @@ impl NdeejayApp {
             match ev {
                 NetEvent::Connected => {
                     self.is_online = true;
-                    self.status_msg =
-                        format!("B2B LIVE! Terhubung ke Room {}", self.room_code.to_uppercase());
+                    self.status_msg = format!(
+                        "B2B LIVE! Terhubung ke Room {}",
+                        self.room_code.to_uppercase()
+                    );
                     self.push_status_to_room();
                 }
                 NetEvent::Disconnected(reason) => {
@@ -824,6 +873,468 @@ fn resettable_slider(
     (resp, changed)
 }
 
+#[inline]
+fn rekordbox_rgb_color(band: [f32; 3]) -> Color32 {
+    let l = band[0];
+    let m = band[1];
+    let h = band[2];
+    let max_v = l.max(m).max(h).max(0.0001);
+    let nl = l / max_v;
+    let nm = m / max_v;
+    let nh = h / max_v;
+
+    let r = (nl * 255.0 + nm * 95.0).clamp(25.0, 255.0) as u8;
+    let g = (nm * 225.0 + nh * 145.0 + nl * 45.0).clamp(30.0, 255.0) as u8;
+    let b = (nh * 255.0 + nm * 60.0).clamp(35.0, 255.0) as u8;
+    Color32::from_rgb(r, g, b)
+}
+
+/// Fast pixel-aligned RGB waveform renderer (cuts draw calls vs raw per-bin lines
+/// so the audio mutex is held for far less time per frame).
+fn draw_rgb_waveform_lane(
+    wp: &egui::Painter,
+    rect: Rect,
+    deck: &DeckState,
+    window_secs: f64,
+    accent: Color32,
+    draw_hot_cues: bool,
+) {
+    wp.rect_filled(rect, 2.0, Color32::from_rgb(6, 8, 12));
+    wp.line_segment(
+        [
+            Pos2::new(rect.left(), rect.center().y),
+            Pos2::new(rect.right(), rect.center().y),
+        ],
+        Stroke::new(0.7_f32, Color32::from_rgb(24, 28, 36)),
+    );
+
+    let Some(track) = &deck.track else {
+        for g in 1..12 {
+            let gx = rect.left() + (g as f32 / 12.0) * rect.width();
+            wp.line_segment(
+                [Pos2::new(gx, rect.top() + 4.0), Pos2::new(gx, rect.bottom() - 4.0)],
+                Stroke::new(0.7_f32, Color32::from_rgb(20, 24, 30)),
+            );
+        }
+        return;
+    };
+
+    let pts_per_sec = 200.0_f64;
+    let current_sec = deck.position / track.sample_rate as f64;
+    let start_sec = current_sec - window_secs * 0.5;
+    let mid_y = rect.center().y;
+    let max_half_h = rect.height() * 0.45;
+
+    if !track.fine_rgb.is_empty() {
+        let col_px = 1.6_f32;
+        let num_cols = ((rect.width() / col_px).ceil() as usize).clamp(40, 1100);
+        let step_w = rect.width() / num_cols as f32;
+        let bins_per_col = (window_secs * pts_per_sec) / num_cols as f64;
+        let fine_len = track.fine_rgb.len();
+
+        for c in 0..num_cols {
+            let t0 = start_sec + (c as f64 / num_cols as f64) * window_secs;
+            if t0 + (bins_per_col / pts_per_sec) < 0.0 {
+                continue;
+            }
+            let b_start = (t0.max(0.0) * pts_per_sec) as usize;
+            let b_end = ((t0 * pts_per_sec) + bins_per_col).ceil() as usize;
+            if b_start >= fine_len {
+                break;
+            }
+            let b_end = b_end.min(fine_len).max(b_start + 1);
+
+            let mut max_l = 0.0_f32;
+            let mut max_m = 0.0_f32;
+            let mut max_h = 0.0_f32;
+            for b in &track.fine_rgb[b_start..b_end] {
+                if b[0] > max_l {
+                    max_l = b[0];
+                }
+                if b[1] > max_m {
+                    max_m = b[1];
+                }
+                if b[2] > max_h {
+                    max_h = b[2];
+                }
+            }
+            let peak = max_l.max(max_m).max(max_h);
+            let h = (peak * max_half_h).max(0.8);
+            let x = rect.left() + (c as f32 + 0.5) * step_w;
+            wp.line_segment(
+                [Pos2::new(x, mid_y - h), Pos2::new(x, mid_y + h)],
+                Stroke::new(step_w.max(1.0_f32), rekordbox_rgb_color([max_l, max_m, max_h])),
+            );
+        }
+    }
+
+    // Active loop shading
+    if deck.loop_active && deck.loop_end > deck.loop_start {
+        let ls = deck.loop_start / track.sample_rate as f64;
+        let le = deck.loop_end / track.sample_rate as f64;
+        let x0 = rect.left() + ((ls - start_sec) / window_secs) as f32 * rect.width();
+        let x1 = rect.left() + ((le - start_sec) / window_secs) as f32 * rect.width();
+        if x1 >= rect.left() && x0 <= rect.right() {
+            wp.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(x0.max(rect.left()), rect.top()),
+                    Pos2::new(x1.min(rect.right()), rect.bottom()),
+                ),
+                0.0,
+                Color32::from_rgba_unmultiplied(255, 193, 7, 50),
+            );
+        }
+    }
+
+    // Beatgrid overlay
+    let bpm = deck.manual_bpm.max(40.0) as f64;
+    let beat_sec = 60.0 / bpm;
+    let offset_sec = deck.beat_offset_samples / track.sample_rate as f64;
+    let first_b = ((start_sec - offset_sec) / beat_sec).floor() as i64;
+    let last_b = ((start_sec + window_secs - offset_sec) / beat_sec).ceil() as i64;
+
+    for b in first_b..=last_b {
+        let bt = offset_sec + b as f64 * beat_sec;
+        if bt < 0.0 {
+            continue;
+        }
+        let ratio = ((bt - start_sec) / window_secs) as f32;
+        if (0.0..=1.0).contains(&ratio) {
+            let bx = rect.left() + ratio * rect.width();
+            let is_downbeat = b.rem_euclid(4) == 0;
+            let col = if is_downbeat {
+                Color32::from_rgb(255, 70, 70)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 115)
+            };
+            wp.line_segment(
+                [Pos2::new(bx, rect.top()), Pos2::new(bx, rect.bottom())],
+                Stroke::new(if is_downbeat { 1.6_f32 } else { 0.9_f32 }, col),
+            );
+            if is_downbeat {
+                let bar_num = b.div_euclid(4) + 1;
+                wp.text(
+                    Pos2::new(bx + 3.0, rect.top() + 7.0),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{bar_num}"),
+                    egui::FontId::monospace(7.5),
+                    Color32::from_rgba_unmultiplied(255, 180, 180, 200),
+                );
+            }
+        }
+    }
+
+    // Hot cues pinned in view
+    if draw_hot_cues {
+        for (idx, hc) in deck.hot_cues.iter().enumerate() {
+            if let Some(pos) = hc {
+                let hs = *pos / track.sample_rate as f64;
+                let ratio = ((hs - start_sec) / window_secs) as f32;
+                if (0.0..=1.0).contains(&ratio) {
+                    let hx = rect.left() + ratio * rect.width();
+                    wp.line_segment(
+                        [Pos2::new(hx, rect.top()), Pos2::new(hx, rect.bottom())],
+                        Stroke::new(1.5_f32, HOT_CUE_COLORS[idx]),
+                    );
+                }
+            }
+        }
+    }
+
+    // Left accent edge strip
+    wp.rect_filled(
+        Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
+        0.0,
+        accent,
+    );
+}
+
+fn beat_phase_norm(deck: &DeckState) -> Option<f32> {
+    let track = deck.track.as_ref()?;
+    let bpm = deck.manual_bpm.max(40.0) as f64;
+    let beat_sec = 60.0 / bpm;
+    let cur_sec = deck.position / track.sample_rate as f64;
+    let off_sec = deck.beat_offset_samples / track.sample_rate as f64;
+    let phase = ((cur_sec - off_sec) / beat_sec).rem_euclid(1.0);
+    Some(phase as f32)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_dual_monitor_waveform(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    deck_a: &mut DeckState,
+    deck_b: &mut DeckState,
+    zoom_idx: &mut usize,
+    dt: f32,
+) {
+    let window_secs = MONITOR_ZOOMS[*zoom_idx % MONITOR_ZOOMS.len()];
+    let p = ui.painter();
+    p.rect_filled(rect, 5.0, Color32::from_rgb(13, 15, 19));
+    p.rect_stroke(
+        rect,
+        5.0,
+        Stroke::new(1.1_f32, Color32::from_rgb(56, 62, 74)),
+    );
+
+    let inner = rect.shrink2(Vec2::new(6.0, 4.0));
+    let hdr_h = 18.0;
+
+    // Header row inside Monitor Waveform
+    let bpm_a = deck_a.effective_bpm();
+    let bpm_b = deck_b.effective_bpm();
+    let delta_bpm = bpm_a - bpm_b;
+    let phase_err = match (beat_phase_norm(deck_a), beat_phase_norm(deck_b)) {
+        (Some(pa), Some(pb)) => {
+            let mut d = pa - pb;
+            if d > 0.5 {
+                d -= 1.0;
+            } else if d < -0.5 {
+                d += 1.0;
+            }
+            Some(d)
+        }
+        _ => None,
+    };
+
+    ui.painter().text(
+        Pos2::new(inner.left() + 2.0, inner.top() + hdr_h * 0.5),
+        egui::Align2::LEFT_CENTER,
+        "DUAL MONITOR",
+        egui::FontId::monospace(9.0),
+        Color32::from_rgb(235, 180, 75),
+    );
+
+    let info_txt = format!(
+        "D1 {:.1} ({})  |  D2 {:.1} ({})  |  Δ {:+.1} BPM",
+        bpm_a,
+        deck_a.displayed_key(),
+        bpm_b,
+        deck_b.displayed_key(),
+        delta_bpm
+    );
+    let info_col = if bpm_a > 0.0 && bpm_b > 0.0 && delta_bpm.abs() < 0.25 {
+        Color32::from_rgb(0, 230, 118)
+    } else {
+        Color32::from_rgb(200, 205, 215)
+    };
+    ui.painter().text(
+        Pos2::new(inner.left() + 94.0, inner.top() + hdr_h * 0.5),
+        egui::Align2::LEFT_CENTER,
+        info_txt,
+        egui::FontId::monospace(8.5),
+        info_col,
+    );
+
+    // Center Phase Alignment Meter (visual nudge guide)
+    let pm_w = (inner.width() * 0.22).clamp(110.0, 220.0);
+    let pm_rect = Rect::from_center_size(
+        Pos2::new(inner.center().x, inner.top() + hdr_h * 0.5),
+        Vec2::new(pm_w, 10.0),
+    );
+    {
+        let pp = ui.painter();
+        pp.rect_filled(pm_rect, 3.0, Color32::from_rgb(22, 25, 32));
+        pp.rect_stroke(
+            pm_rect,
+            3.0,
+            Stroke::new(0.8_f32, Color32::from_rgb(56, 60, 70)),
+        );
+        pp.line_segment(
+            [
+                Pos2::new(pm_rect.center().x, pm_rect.top()),
+                Pos2::new(pm_rect.center().x, pm_rect.bottom()),
+            ],
+            Stroke::new(1.2_f32, Color32::WHITE),
+        );
+        if let Some(err) = phase_err {
+            let norm_x = (pm_rect.center().x + err * pm_rect.width() * 0.9)
+                .clamp(pm_rect.left() + 4.0, pm_rect.right() - 4.0);
+            let aligned = err.abs() < 0.04;
+            let dot_col = if aligned {
+                Color32::from_rgb(0, 230, 118)
+            } else if err.abs() < 0.14 {
+                Color32::from_rgb(255, 193, 7)
+            } else {
+                Color32::from_rgb(255, 82, 82)
+            };
+            pp.circle_filled(Pos2::new(norm_x, pm_rect.center().y), 3.6, dot_col);
+        }
+    }
+
+    // Right-side Quick Beatmap & Zoom controls
+    let mut rx = inner.right();
+    let zoom_lbl = format!("ZOOM {}s", window_secs as u32);
+    rx -= 58.0;
+    if draw_hw_button_at(
+        ui,
+        Rect::from_min_size(Pos2::new(rx, inner.top() + 1.0), Vec2::new(58.0, 15.0)),
+        Id::new("mon_zoom"),
+        &zoom_lbl,
+        Color32::from_rgb(30, 34, 42),
+        Color32::from_rgb(235, 180, 75),
+        Color32::from_rgb(66, 62, 52),
+        7.5,
+    )
+    .clicked()
+    {
+        *zoom_idx = (*zoom_idx + 1) % MONITOR_ZOOMS.len();
+    }
+    rx -= 28.0;
+    if draw_hw_button_at(
+        ui,
+        Rect::from_min_size(Pos2::new(rx, inner.top() + 1.0), Vec2::new(24.0, 15.0)),
+        Id::new("mon_g2r"),
+        "G2>",
+        Color32::from_rgb(36, 28, 30),
+        Color32::from_rgb(255, 110, 110),
+        Color32::from_rgb(95, 50, 50),
+        7.0,
+    )
+    .clicked()
+    {
+        deck_b.beat_offset_samples += 300.0;
+    }
+    rx -= 26.0;
+    if draw_hw_button_at(
+        ui,
+        Rect::from_min_size(Pos2::new(rx, inner.top() + 1.0), Vec2::new(24.0, 15.0)),
+        Id::new("mon_g2l"),
+        "<G2",
+        Color32::from_rgb(36, 28, 30),
+        Color32::from_rgb(255, 110, 110),
+        Color32::from_rgb(95, 50, 50),
+        7.0,
+    )
+    .clicked()
+    {
+        deck_b.beat_offset_samples -= 300.0;
+    }
+    rx -= 30.0;
+    if draw_hw_button_at(
+        ui,
+        Rect::from_min_size(Pos2::new(rx, inner.top() + 1.0), Vec2::new(24.0, 15.0)),
+        Id::new("mon_g1r"),
+        "G1>",
+        Color32::from_rgb(26, 36, 42),
+        Color32::from_rgb(0, 220, 255),
+        Color32::from_rgb(42, 82, 95),
+        7.0,
+    )
+    .clicked()
+    {
+        deck_a.beat_offset_samples += 300.0;
+    }
+    rx -= 26.0;
+    if draw_hw_button_at(
+        ui,
+        Rect::from_min_size(Pos2::new(rx, inner.top() + 1.0), Vec2::new(24.0, 15.0)),
+        Id::new("mon_g1l"),
+        "<G1",
+        Color32::from_rgb(26, 36, 42),
+        Color32::from_rgb(0, 220, 255),
+        Color32::from_rgb(42, 82, 95),
+        7.0,
+    )
+    .clicked()
+    {
+        deck_a.beat_offset_samples -= 300.0;
+    }
+
+    // Stacked Dual RGB Waveform Lanes
+    let lane_top = inner.top() + hdr_h + 2.0;
+    let total_lane_h = (inner.bottom() - lane_top).max(40.0);
+    let lane_gap = 3.0;
+    let lane_h = (total_lane_h - lane_gap) * 0.5;
+
+    let lane_a = Rect::from_min_size(Pos2::new(inner.left(), lane_top), Vec2::new(inner.width(), lane_h));
+    let lane_b = Rect::from_min_size(
+        Pos2::new(inner.left(), lane_a.bottom() + lane_gap),
+        Vec2::new(inner.width(), lane_h),
+    );
+
+    let shift_held = ui.input(|i| i.modifiers.shift);
+
+    let resp_a = ui.interact(lane_a, Id::new("mon_lane_a"), Sense::click_and_drag());
+    let resp_b = ui.interact(lane_b, Id::new("mon_lane_b"), Sense::click_and_drag());
+
+    {
+        let wp_a = ui.painter_at(lane_a);
+        draw_rgb_waveform_lane(
+            &wp_a,
+            lane_a,
+            deck_a,
+            window_secs,
+            Color32::from_rgb(0, 212, 255),
+            true,
+        );
+        wp_a.text(
+            Pos2::new(lane_a.left() + 8.0, lane_a.center().y),
+            egui::Align2::LEFT_CENTER,
+            "D1",
+            egui::FontId::monospace(8.5),
+            Color32::from_rgb(0, 229, 255),
+        );
+    }
+
+    {
+        let wp_b = ui.painter_at(lane_b);
+        draw_rgb_waveform_lane(
+            &wp_b,
+            lane_b,
+            deck_b,
+            window_secs,
+            Color32::from_rgb(255, 82, 82),
+            true,
+        );
+        wp_b.text(
+            Pos2::new(lane_b.left() + 8.0, lane_b.center().y),
+            egui::Align2::LEFT_CENTER,
+            "D2",
+            egui::FontId::monospace(8.5),
+            Color32::from_rgb(255, 100, 100),
+        );
+    }
+
+    // Shared vertical center playhead cutting right across BOTH lanes
+    let cx = inner.center().x;
+    ui.painter().line_segment(
+        [Pos2::new(cx, lane_a.top()), Pos2::new(cx, lane_b.bottom())],
+        Stroke::new(2.0_f32, Color32::WHITE),
+    );
+    ui.painter().line_segment(
+        [Pos2::new(cx, lane_a.top()), Pos2::new(cx, lane_b.bottom())],
+        Stroke::new(1.0_f32, Color32::from_rgb(255, 50, 50)),
+    );
+
+    // Handle drag-to-align or Shift+drag-to-shift-beatgrid on either lane
+    for (resp, deck) in [(resp_a, deck_a), (resp_b, deck_b)] {
+        if resp.dragged() && deck.track.is_some() {
+            let dx = resp.drag_delta().x;
+            if let Some(track) = &deck.track {
+                let secs_per_px = window_secs / inner.width().max(1.0) as f64;
+                if shift_held {
+                    // Shift + Drag: move beatgrid directly for manual beatmapping
+                    deck.beat_offset_samples += (dx as f64) * secs_per_px * track.sample_rate as f64;
+                } else {
+                    // Normal Drag: nudge/scratch track to visually align beats
+                    let vel = (-(dx as f64) * secs_per_px / dt.max(0.004) as f64) as f32;
+                    deck.jog_touch_zone = JogTouchZone::TopPlatter;
+                    deck.is_scratching = true;
+                    deck.scratch_velocity = vel.clamp(-6.0, 6.0);
+                }
+            }
+        } else if resp.drag_stopped() && deck.is_scratching {
+            deck.jog_touch_zone = JogTouchZone::None;
+            deck.is_scratching = false;
+            deck.scratch_velocity = 0.0;
+            if deck.slip_mode {
+                deck.position = deck.slip_position;
+            }
+        }
+    }
+}
+
 impl eframe::App for NdeejayApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_network();
@@ -840,6 +1351,8 @@ impl eframe::App for NdeejayApp {
         let mut rescan_browser = false;
         let mut any_playing = false;
         let mut status_dirty = false;
+        let mut loaded_title_a: Option<String> = None;
+        let mut loaded_title_b: Option<String> = None;
         let dt = ctx.input(|i| i.stable_dt).clamp(0.004, 0.05);
 
         // === TOP PRO DJ LINK BAR ===
@@ -936,6 +1449,29 @@ impl eframe::App for NdeejayApp {
                         self.show_browser = !self.show_browser;
                     }
 
+                    let wave_btn = egui::Button::new(
+                        egui::RichText::new(if self.show_monitor_wave {
+                            "▼ MONITOR"
+                        } else {
+                            "▲ MONITOR"
+                        })
+                        .size(9.5)
+                        .strong()
+                        .color(if self.show_monitor_wave {
+                            Color32::BLACK
+                        } else {
+                            Color32::WHITE
+                        }),
+                    )
+                    .fill(if self.show_monitor_wave {
+                        Color32::from_rgb(0, 212, 255)
+                    } else {
+                        Color32::from_rgb(42, 46, 56)
+                    });
+                    if ui.add(wave_btn).clicked() {
+                        self.show_monitor_wave = !self.show_monitor_wave;
+                    }
+
                     if let Some(engine) = &self.engine {
                         if let Ok(mut mixer) = engine.state.lock() {
                             resettable_slider(
@@ -954,11 +1490,39 @@ impl eframe::App for NdeejayApp {
             });
         });
 
+        // === DEDICATED STATUS FOOTER BAR ===
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(20.0)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let dot_col = if self.is_online {
+                        Color32::from_rgb(0, 230, 118)
+                    } else if self.engine.is_some() {
+                        Color32::from_rgb(0, 212, 255)
+                    } else {
+                        Color32::from_rgb(255, 82, 82)
+                    };
+                    ui.colored_label(dot_col, "●");
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&self.status_msg)
+                                .size(9.5)
+                                .color(Color32::from_rgb(175, 180, 192)),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+
         // === CENTRAL WORKSPACE ===
         egui::CentralPanel::default().show(ctx, |ui| {
-            let browser_h = if self.show_browser { 126.0 } else { 20.0 };
+            let monitor_h = if self.show_monitor_wave { 90.0 } else { 0.0 };
+            let monitor_gap = if self.show_monitor_wave { 5.0 } else { 0.0 };
+            let browser_h = if self.show_browser { 154.0 } else { 0.0 };
+            let browser_gap = if self.show_browser { 5.0 } else { 0.0 };
             let avail_w = ui.available_width();
-            let main_h = (ui.available_height() - browser_h - 6.0).max(420.0);
+            let main_h = (ui.available_height() - monitor_h - monitor_gap - browser_h - browser_gap)
+                .max(380.0);
 
             {
                 let Some(engine) = &self.engine else {
@@ -972,6 +1536,9 @@ impl eframe::App for NdeejayApp {
                     return;
                 };
                 let mixer: &mut audio::MixerState = &mut mixer_guard;
+
+                loaded_title_a = mixer.deck_a.track.as_ref().map(|t| t.title.clone());
+                loaded_title_b = mixer.deck_b.track.as_ref().map(|t| t.title.clone());
 
                 if !ctx.wants_keyboard_input() {
                     ctx.input(|i| {
@@ -1001,6 +1568,21 @@ impl eframe::App for NdeejayApp {
                     || mixer.deck_a.platter_velocity.abs() > 0.01
                     || mixer.deck_b.platter_velocity.abs() > 0.01
                     || mixer.partner_peak > 0.005;
+
+                // === DUAL STACKED TRANSITION / BEATMATCH MONITOR WAVEFORM ===
+                if self.show_monitor_wave {
+                    let (mon_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(avail_w, monitor_h), Sense::hover());
+                    render_dual_monitor_waveform(
+                        ui,
+                        mon_rect,
+                        &mut mixer.deck_a,
+                        &mut mixer.deck_b,
+                        &mut self.monitor_zoom_idx,
+                        dt,
+                    );
+                    ui.add_space(monitor_gap);
+                }
 
                 let (studio_rect, _) =
                     ui.allocate_exact_size(Vec2::new(avail_w, main_h), Sense::hover());
@@ -1111,137 +1693,291 @@ impl eframe::App for NdeejayApp {
                 }
             }
 
-            ui.add_space(4.0);
-
-            // === BOTTOM USB / REKORDBOX COLLECTION DRAWER ===
+            // === CLEAN TABULAR USB / REKORDBOX COLLECTION DRAWER ===
             if self.show_browser {
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("USB / COLLECTION")
-                                .strong()
-                                .size(10.5)
-                                .color(Color32::from_rgb(230, 175, 75)),
-                        );
-                        if ui.small_button("Music").clicked() {
-                            self.browser_dir = if cfg!(target_os = "android") {
-                                "/storage/emulated/0/Music".to_string()
-                            } else {
-                                std::env::var("USERPROFILE")
-                                    .map(|p| format!("{p}\\Music"))
-                                    .or_else(|_| std::env::var("HOME").map(|p| format!("{p}/Music")))
-                                    .unwrap_or_else(|_| ".".to_string())
-                            };
-                            rescan_browser = true;
-                        }
-                        if ui.small_button("Downloads").clicked() {
-                            self.browser_dir = if cfg!(target_os = "android") {
-                                "/storage/emulated/0/Download".to_string()
-                            } else {
-                                std::env::var("USERPROFILE")
-                                    .map(|p| format!("{p}\\Downloads"))
-                                    .or_else(|_| std::env::var("HOME").map(|p| format!("{p}/Downloads")))
-                                    .unwrap_or_else(|_| ".".to_string())
-                            };
-                            rescan_browser = true;
-                        }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.browser_dir)
-                                .desired_width(200.0)
-                                .hint_text("Folder lagu..."),
-                        );
-                        if ui.small_button("SCAN").clicked() {
-                            rescan_browser = true;
-                        }
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&self.status_msg)
+                ui.add_space(browser_gap);
+                let (browser_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(avail_w, browser_h), Sense::hover());
+                ui.painter()
+                    .rect_filled(browser_rect, 5.0, Color32::from_rgb(17, 18, 22));
+                ui.painter().rect_stroke(
+                    browser_rect,
+                    5.0,
+                    Stroke::new(1.0_f32, Color32::from_rgb(54, 58, 68)),
+                );
+                let browser_inner = browser_rect.shrink2(Vec2::new(8.0, 6.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(browser_inner), |ui| {
+                        // Browser toolbar (uncluttered, status text moved to bottom bar)
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("USB / COLLECTION")
+                                    .strong()
+                                    .size(10.5)
+                                    .color(Color32::from_rgb(235, 180, 75)),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("({} track)", self.browser_entries.len()))
                                     .size(9.5)
-                                    .color(Color32::GRAY),
-                            )
-                            .truncate(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.browser_search)
-                                    .desired_width(155.0)
-                                    .hint_text("Cari track..."),
+                                    .color(Color32::from_rgb(135, 142, 156)),
+                            );
+                            ui.separator();
+
+                            if ui.small_button("Music").clicked() {
+                                self.browser_dir = if cfg!(target_os = "android") {
+                                    "/storage/emulated/0/Music".to_string()
+                                } else {
+                                    std::env::var("USERPROFILE")
+                                        .map(|p| format!("{p}\\Music"))
+                                        .or_else(|_| {
+                                            std::env::var("HOME").map(|p| format!("{p}/Music"))
+                                        })
+                                        .unwrap_or_else(|_| ".".to_string())
+                                };
+                                rescan_browser = true;
+                            }
+                            if ui.small_button("Downloads").clicked() {
+                                self.browser_dir = if cfg!(target_os = "android") {
+                                    "/storage/emulated/0/Download".to_string()
+                                } else {
+                                    std::env::var("USERPROFILE")
+                                        .map(|p| format!("{p}\\Downloads"))
+                                        .or_else(|_| {
+                                            std::env::var("HOME").map(|p| format!("{p}/Downloads"))
+                                        })
+                                        .unwrap_or_else(|_| ".".to_string())
+                                };
+                                rescan_browser = true;
+                            }
+
+                            let path_resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.browser_dir)
+                                    .desired_width(250.0)
+                                    .hint_text("Path folder lagu..."),
+                            );
+                            if (path_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                                || ui.small_button("SCAN").clicked()
+                            {
+                                rescan_browser = true;
+                            }
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if !self.browser_search.is_empty() && ui.small_button("✕").clicked() {
+                                    self.browser_search.clear();
+                                }
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.browser_search)
+                                        .desired_width(200.0)
+                                        .hint_text("Cari judul / format..."),
+                                );
+                            });
+                        });
+
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+
+                        let query = self.browser_search.trim().to_lowercase();
+                        let table_w = ui.available_width();
+                        let title_col_w = (table_w - 280.0).max(200.0);
+
+                        // Fixed aligned column header row
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [28.0, 16.0],
+                                egui::Label::new(
+                                    egui::RichText::new("#")
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(Color32::from_rgb(130, 136, 150)),
+                                ),
+                            );
+                            ui.add_sized(
+                                [112.0, 16.0],
+                                egui::Label::new(
+                                    egui::RichText::new("LOAD DECK")
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(Color32::from_rgb(130, 136, 150)),
+                                ),
+                            );
+                            ui.add_sized(
+                                [title_col_w, 16.0],
+                                egui::Label::new(
+                                    egui::RichText::new("TRACK TITLE")
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(Color32::from_rgb(130, 136, 150)),
+                                ),
+                            );
+                            ui.add_sized(
+                                [48.0, 16.0],
+                                egui::Label::new(
+                                    egui::RichText::new("FMT")
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(Color32::from_rgb(130, 136, 150)),
+                                ),
+                            );
+                            ui.add_sized(
+                                [64.0, 16.0],
+                                egui::Label::new(
+                                    egui::RichText::new("SIZE")
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(Color32::from_rgb(130, 136, 150)),
+                                ),
                             );
                         });
-                    });
 
-                    ui.add_space(2.0);
-                    let query = self.browser_search.to_lowercase();
-                    egui::ScrollArea::vertical()
-                        .max_height(84.0)
-                        .show(ui, |ui| {
-                            if self.browser_files.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Tidak ada file audio. Klik 'LOAD' pada deck atau pilih folder lalu SCAN.",
-                                    )
-                                    .size(10.5)
-                                    .color(Color32::GRAY),
-                                );
-                            }
-                            for (idx, path) in self.browser_files.iter().enumerate() {
-                                let title = path
-                                    .file_stem()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("Unknown");
-                                if !query.is_empty() && !title.to_lowercase().contains(&query) {
-                                    continue;
+                        egui::ScrollArea::vertical()
+                            .id_salt("usb_track_scroll")
+                            .auto_shrink([false, false])
+                            .max_height(92.0)
+                            .show(ui, |ui| {
+                                if self.browser_entries.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Tidak ada file audio ditemukan. Klik 'LOAD TRACK' pada deck atau pilih folder lalu SCAN.",
+                                        )
+                                        .size(10.5)
+                                        .color(Color32::from_rgb(145, 150, 165)),
+                                    );
+                                    return;
                                 }
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!("{:02}", idx + 1))
-                                            .monospace()
-                                            .size(10.0)
-                                            .color(Color32::GRAY),
-                                    );
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                egui::RichText::new("LOAD 1")
-                                                    .size(9.0)
-                                                    .strong()
-                                                    .color(Color32::BLACK),
-                                            )
-                                            .fill(Color32::from_rgb(0, 212, 255)),
-                                        )
-                                        .clicked()
-                                    {
-                                        load_file_to_a = Some(path.clone());
-                                    }
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                egui::RichText::new("LOAD 2")
-                                                    .size(9.0)
-                                                    .strong()
-                                                    .color(Color32::WHITE),
-                                            )
-                                            .fill(Color32::from_rgb(255, 82, 82)),
-                                        )
-                                        .clicked()
-                                    {
-                                        load_file_to_b = Some(path.clone());
-                                    }
-                                    ui.label(
-                                        egui::RichText::new(title)
-                                            .size(11.0)
-                                            .color(Color32::WHITE),
-                                    );
-                                });
-                            }
-                        });
-                });
-            } else {
-                ui.label(
-                    egui::RichText::new(&self.status_msg)
-                        .size(10.0)
-                        .color(Color32::from_rgb(160, 165, 175)),
-                );
+
+                                egui::Grid::new("usb_track_grid")
+                                    .striped(true)
+                                    .num_columns(5)
+                                    .spacing(Vec2::new(8.0, 3.0))
+                                    .min_col_width(20.0)
+                                    .show(ui, |ui| {
+                                        let mut shown = 0usize;
+                                        for entry in &self.browser_entries {
+                                            if !query.is_empty()
+                                                && !entry.title_lower.contains(&query)
+                                                && !entry.ext.to_lowercase().contains(&query)
+                                            {
+                                                continue;
+                                            }
+                                            shown += 1;
+
+                                            let on_deck_a = loaded_title_a
+                                                .as_deref()
+                                                .map(|t| t == entry.title)
+                                                .unwrap_or(false);
+                                            let on_deck_b = loaded_title_b
+                                                .as_deref()
+                                                .map(|t| t == entry.title)
+                                                .unwrap_or(false);
+
+                                            ui.add_sized(
+                                                [28.0, 20.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!("{shown:02}"))
+                                                        .monospace()
+                                                        .size(9.5)
+                                                        .color(Color32::from_rgb(135, 140, 152)),
+                                                ),
+                                            );
+
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                if ui
+                                                    .add_sized(
+                                                        [52.0, 18.0],
+                                                        egui::Button::new(
+                                                            egui::RichText::new(if on_deck_a {
+                                                                "● D1"
+                                                            } else {
+                                                                "LOAD 1"
+                                                            })
+                                                            .size(8.8)
+                                                            .strong()
+                                                            .color(Color32::BLACK),
+                                                        )
+                                                        .fill(Color32::from_rgb(0, 212, 255)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    load_file_to_a = Some(entry.path.clone());
+                                                }
+                                                if ui
+                                                    .add_sized(
+                                                        [52.0, 18.0],
+                                                        egui::Button::new(
+                                                            egui::RichText::new(if on_deck_b {
+                                                                "● D2"
+                                                            } else {
+                                                                "LOAD 2"
+                                                            })
+                                                            .size(8.8)
+                                                            .strong()
+                                                            .color(Color32::WHITE),
+                                                        )
+                                                        .fill(Color32::from_rgb(235, 72, 72)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    load_file_to_b = Some(entry.path.clone());
+                                                }
+                                            });
+
+                                            let title_col = if on_deck_a {
+                                                Color32::from_rgb(110, 232, 255)
+                                            } else if on_deck_b {
+                                                Color32::from_rgb(255, 140, 140)
+                                            } else {
+                                                Color32::from_rgb(235, 238, 244)
+                                            };
+                                            ui.add_sized(
+                                                [title_col_w, 20.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(&entry.title)
+                                                        .size(10.8)
+                                                        .color(title_col),
+                                                )
+                                                .truncate(),
+                                            );
+
+                                            ui.add_sized(
+                                                [48.0, 20.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(&entry.ext)
+                                                        .monospace()
+                                                        .size(8.8)
+                                                        .color(Color32::from_rgb(235, 180, 75)),
+                                                ),
+                                            );
+
+                                            ui.add_sized(
+                                                [64.0, 20.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(&entry.size_label)
+                                                        .monospace()
+                                                        .size(9.0)
+                                                        .color(Color32::from_rgb(155, 162, 174)),
+                                                ),
+                                            );
+
+                                            ui.end_row();
+                                        }
+
+                                        if shown == 0 {
+                                            ui.label("-");
+                                            ui.label("-");
+                                            ui.label(
+                                                egui::RichText::new("Tidak ada hasil pencarian cocok.")
+                                                    .size(10.0)
+                                                    .color(Color32::GRAY),
+                                            );
+                                            ui.label("-");
+                                            ui.label("-");
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    });
             }
         });
 
@@ -1268,22 +2004,6 @@ impl eframe::App for NdeejayApp {
             ctx.request_repaint();
         }
     }
-}
-
-#[inline]
-fn rekordbox_rgb_color(band: [f32; 3]) -> Color32 {
-    let l = band[0];
-    let m = band[1];
-    let h = band[2];
-    let max_v = l.max(m).max(h).max(0.0001);
-    let nl = l / max_v;
-    let nm = m / max_v;
-    let nh = h / max_v;
-
-    let r = (nl * 255.0 + nm * 95.0).clamp(25.0, 255.0) as u8;
-    let g = (nm * 225.0 + nh * 145.0 + nl * 45.0).clamp(30.0, 255.0) as u8;
-    let b = (nh * 255.0 + nm * 60.0).clamp(35.0, 255.0) as u8;
-    Color32::from_rgb(r, g, b)
 }
 
 struct DeckActionResult {
@@ -1336,7 +2056,7 @@ fn render_cdj3000_unit(
 
     // 1. TOP CDJ-3000 LCD SCREEN + ROTARY BROWSE COLUMN
     let screen_top = plate_rect.bottom() + 4.0;
-    let screen_h = (total_h * 0.31).clamp(155.0, 235.0);
+    let screen_h = (total_h * 0.30).clamp(145.0, 220.0);
     let browse_w = (total_w * 0.165).clamp(92.0, 114.0);
     let lcd_w = (total_w - browse_w - 6.0).max(180.0);
 
@@ -1380,7 +2100,7 @@ fn render_cdj3000_unit(
     );
     by += 13.0;
 
-    let enc_h = (bi.height() * 0.34).clamp(40.0, 62.0);
+    let enc_h = (bi.height() * 0.33).clamp(36.0, 58.0);
     let enc_rect = Rect::from_min_size(Pos2::new(bi.left(), by), Vec2::new(bi.width(), enc_h));
     let enc_resp = ui.interact(enc_rect, Id::new((deck_key, "browse_enc")), Sense::drag());
     if enc_resp.dragged() && deck.track.is_some() {
@@ -1592,7 +2312,7 @@ fn render_cdj3000_unit(
 
     // 3. LOWER HARDWARE SURFACE: [LOOP + TRANSPORT] | [LARGE JOG WHEEL] | [JOG FEEL/BRAKE + PITCH]
     let lower_top = pads_rect.bottom() + 6.0;
-    let lower_h = (area.bottom() - lower_top).max(200.0);
+    let lower_h = (area.bottom() - lower_top).max(180.0);
     let lower_rect = Rect::from_min_size(Pos2::new(area.left(), lower_top), Vec2::new(total_w, lower_h));
 
     let left_col_w = (total_w * 0.255).clamp(124.0, 174.0);
@@ -1643,8 +2363,8 @@ fn render_cdj3000_unit(
         let col = i % 3;
         let row = i / 3;
         let brect = Rect::from_min_size(
-            Pos2::new(li.left() + col as f32 * (lw3 + l_gap), ly + row as f32 * 23.0),
-            Vec2::new(lw3, 20.0),
+            Pos2::new(li.left() + col as f32 * (lw3 + l_gap), ly + row as f32 * 22.0),
+            Vec2::new(lw3, 19.0),
         );
         let active = deck.loop_active && (deck.loop_beats - beats).abs() < 0.01;
         if draw_hw_button_at(
@@ -1670,12 +2390,12 @@ fn render_cdj3000_unit(
             }
         }
     }
-    ly += 49.0;
+    ly += 47.0;
 
     for (i, lbl) in ["IN", "OUT", "EXIT"].iter().enumerate() {
         let brect = Rect::from_min_size(
             Pos2::new(li.left() + i as f32 * (lw3 + l_gap), ly),
-            Vec2::new(lw3, 19.0),
+            Vec2::new(lw3, 18.0),
         );
         if draw_hw_button_at(
             ui,
@@ -1700,7 +2420,7 @@ fn render_cdj3000_unit(
             }
         }
     }
-    ly += 22.0;
+    ly += 21.0;
 
     let lw2 = (li.width() - l_gap) * 0.5;
     if draw_hw_button_at(
@@ -1731,7 +2451,7 @@ fn render_cdj3000_unit(
     {
         deck.double_loop();
     }
-    ly += 26.0;
+    ly += 24.0;
 
     ui.painter().text(
         Pos2::new(li.center().x, ly + 5.0),
@@ -1764,7 +2484,7 @@ fn render_cdj3000_unit(
             deck.beat_jump(jb);
         }
     }
-    ly += 48.0;
+    ly += 47.0;
 
     ui.painter().text(
         Pos2::new(li.center().x, ly + 5.0),
@@ -1778,7 +2498,7 @@ fn render_cdj3000_unit(
     for (i, lbl) in ["⏮", "⏪", "⏩", "TAP"].iter().enumerate() {
         let trect = Rect::from_min_size(
             Pos2::new(li.left() + i as f32 * (lw4 + l_gap), ly),
-            Vec2::new(lw4, 22.0),
+            Vec2::new(lw4, 21.0),
         );
         if draw_hw_button_at(
             ui,
@@ -1829,8 +2549,8 @@ fn render_cdj3000_unit(
         }
     }
 
-    let btn_sz = ((li.width() - 10.0) * 0.5).clamp(48.0, 68.0);
-    let btn_y = (li.bottom() - btn_sz - 2.0).max(ly + 28.0);
+    let btn_sz = ((li.width() - 10.0) * 0.5).clamp(44.0, 64.0);
+    let btn_y = (li.bottom() - btn_sz - 2.0).max(ly + 25.0);
     let cue_rect = Rect::from_min_size(Pos2::new(li.left() + 2.0, btn_y), Vec2::splat(btn_sz));
     let play_rect = Rect::from_min_size(
         Pos2::new(li.right() - btn_sz - 2.0, btn_y),
@@ -1863,7 +2583,7 @@ fn render_cdj3000_unit(
     // === CENTER: LARGE REALISTIC CDJ-3000 JOG WHEEL ===
     let jog_size = (wheel_area_rect.width() - 10.0)
         .min(wheel_area_rect.height() - 28.0)
-        .clamp(138.0, 340.0);
+        .clamp(130.0, 320.0);
     let wheel_rect = Rect::from_center_size(
         Pos2::new(wheel_area_rect.center().x, wheel_area_rect.center().y - 9.0),
         Vec2::splat(jog_size),
@@ -2006,7 +2726,7 @@ fn render_cdj3000_unit(
     ry += 22.0;
 
     let bpm_btns_h = 24.0;
-    let fader_h = (ri.bottom() - ry - bpm_btns_h - 4.0).clamp(80.0, 260.0);
+    let fader_h = (ri.bottom() - ry - bpm_btns_h - 4.0).clamp(70.0, 240.0);
     let fader_y = ry + ((ri.bottom() - ry - bpm_btns_h - fader_h) * 0.5).max(0.0);
     let min_s = 1.0 - deck.tempo_range;
     let max_s = 1.0 + deck.tempo_range;
@@ -2162,7 +2882,7 @@ fn render_cdj3000_lcd_screen(
     );
     y += top_h + 4.0;
 
-    // Row 2: Main Zoomed RGB Waveform
+    // Row 2: Main Zoomed RGB Waveform (downsampled to pixel width)
     let bottom_block_h = 44.0;
     let wf_h = (inner.bottom() - y - bottom_block_h - 4.0).max(46.0);
     let wf_rect = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), wf_h));
@@ -2170,90 +2890,12 @@ fn render_cdj3000_lcd_screen(
 
     {
         let wp = ui.painter_at(wf_rect);
-        wp.rect_filled(wf_rect, 2.0, Color32::from_rgb(5, 7, 10));
+        draw_rgb_waveform_lane(&wp, wf_rect, deck, 7.0, accent, false);
         wp.rect_stroke(
             wf_rect,
             2.0,
             Stroke::new(0.7_f32, Color32::from_rgb(28, 32, 40)),
         );
-
-        wp.line_segment(
-            [
-                Pos2::new(wf_rect.left(), wf_rect.center().y),
-                Pos2::new(wf_rect.right(), wf_rect.center().y),
-            ],
-            Stroke::new(0.7_f32, Color32::from_rgb(24, 28, 36)),
-        );
-
-        if let Some(track) = &deck.track {
-            if !track.fine_rgb.is_empty() {
-                let window_secs = 7.0_f64;
-                let pts_per_sec = 200.0_f64;
-                let current_sec = deck.position / track.sample_rate as f64;
-                let start_sec = current_sec - window_secs * 0.5;
-                let total_bins = (window_secs * pts_per_sec) as usize;
-                let bar_w = wf_rect.width() / total_bins as f32;
-                let mid_y = wf_rect.center().y;
-
-                for i in 0..total_bins {
-                    let t = start_sec + (i as f64 / pts_per_sec);
-                    if t < 0.0 {
-                        continue;
-                    }
-                    let bin_idx = (t * pts_per_sec) as usize;
-                    if bin_idx >= track.fine_rgb.len() {
-                        break;
-                    }
-                    let band = track.fine_rgb[bin_idx];
-                    let peak = band[0].max(band[1]).max(band[2]);
-                    let h = (peak * wf_rect.height() * 0.46).max(1.0);
-                    let x = wf_rect.left() + i as f32 * bar_w;
-                    wp.line_segment(
-                        [Pos2::new(x, mid_y - h), Pos2::new(x, mid_y + h)],
-                        Stroke::new(bar_w.max(1.0_f32), rekordbox_rgb_color(band)),
-                    );
-                }
-
-                let bpm = deck.manual_bpm.max(40.0) as f64;
-                let beat_sec = 60.0 / bpm;
-                let offset_sec = deck.beat_offset_samples / track.sample_rate as f64;
-                let first_b = ((start_sec - offset_sec) / beat_sec).floor() as i64;
-                let last_b = ((start_sec + window_secs - offset_sec) / beat_sec).ceil() as i64;
-
-                for b in first_b..=last_b {
-                    let bt = offset_sec + b as f64 * beat_sec;
-                    if bt < 0.0 {
-                        continue;
-                    }
-                    let ratio = ((bt - start_sec) / window_secs) as f32;
-                    if (0.0..=1.0).contains(&ratio) {
-                        let bx = wf_rect.left() + ratio * wf_rect.width();
-                        let is_downbeat = b.rem_euclid(4) == 0;
-                        let col = if is_downbeat {
-                            Color32::from_rgb(255, 70, 70)
-                        } else {
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 110)
-                        };
-                        wp.line_segment(
-                            [Pos2::new(bx, wf_rect.top()), Pos2::new(bx, wf_rect.bottom())],
-                            Stroke::new(if is_downbeat { 1.6_f32 } else { 1.0_f32 }, col),
-                        );
-                    }
-                }
-            }
-        } else {
-            for g in 1..8 {
-                let gx = wf_rect.left() + (g as f32 / 8.0) * wf_rect.width();
-                wp.line_segment(
-                    [
-                        Pos2::new(gx, wf_rect.top() + 8.0),
-                        Pos2::new(gx, wf_rect.bottom() - 8.0),
-                    ],
-                    Stroke::new(0.8_f32, Color32::from_rgb(24, 28, 34)),
-                );
-            }
-        }
-
         let cx = wf_rect.center().x;
         wp.line_segment(
             [Pos2::new(cx, wf_rect.top()), Pos2::new(cx, wf_rect.bottom())],
@@ -2334,22 +2976,23 @@ fn render_cdj3000_lcd_screen(
     );
 
     let mut rx = inner.right();
-    let mut place_right = |ui: &mut egui::Ui, w: f32, tag: &str, lbl: &str, bg: Color32, fg: Color32| -> bool {
-        rx -= w;
-        let brect = Rect::from_min_size(Pos2::new(rx, y + 2.0), Vec2::new(w, row_h - 4.0));
-        rx -= 2.5;
-        draw_hw_button_at(
-            ui,
-            brect,
-            Id::new((deck_key, tag)),
-            lbl,
-            bg,
-            fg,
-            Color32::from_rgb(50, 54, 62),
-            7.8,
-        )
-        .clicked()
-    };
+    let mut place_right =
+        |ui: &mut egui::Ui, w: f32, tag: &str, lbl: &str, bg: Color32, fg: Color32| -> bool {
+            rx -= w;
+            let brect = Rect::from_min_size(Pos2::new(rx, y + 2.0), Vec2::new(w, row_h - 4.0));
+            rx -= 2.5;
+            draw_hw_button_at(
+                ui,
+                brect,
+                Id::new((deck_key, tag)),
+                lbl,
+                bg,
+                fg,
+                Color32::from_rgb(50, 54, 62),
+                7.8,
+            )
+            .clicked()
+        };
 
     if place_right(ui, 36.0, "sync", "SYNC", accent, Color32::BLACK) {
         if deck.track.is_some() && other_deck_bpm > 0.0 && deck.manual_bpm > 0.0 {
@@ -2929,7 +3572,7 @@ fn render_djm_a10_unit(
         }
         cy += (cbh + cg) * 3.0 + 8.0;
 
-        let pk_h = (ci.height() * 0.16).clamp(48.0, 74.0);
+        let pk_h = (ci.height() * 0.16).clamp(46.0, 72.0);
         render_rotary_knob_at(
             ui,
             Rect::from_min_size(Pos2::new(ci.left(), cy), Vec2::new(ci.width(), pk_h)),
@@ -2956,7 +3599,7 @@ fn render_djm_a10_unit(
         );
         cy += 12.0;
 
-        let p_knob_h = (ci.height() * 0.15).clamp(44.0, 66.0);
+        let p_knob_h = (ci.height() * 0.15).clamp(42.0, 64.0);
         render_rotary_knob_at(
             ui,
             Rect::from_min_size(
@@ -3085,7 +3728,7 @@ fn render_djm_a10_unit(
         let meter_block_w = 24.0;
         let iso_area_w = (mi.width() - meter_block_w - 6.0).max(120.0);
         let ik_w = iso_area_w / 3.0;
-        let ik_h = (mi.height() * 0.14).clamp(44.0, 62.0);
+        let ik_h = (mi.height() * 0.14).clamp(42.0, 60.0);
         render_rotary_knob_at(
             ui,
             Rect::from_min_size(Pos2::new(mi.left(), my), Vec2::new(ik_w, ik_h)),
@@ -3136,7 +3779,7 @@ fn render_djm_a10_unit(
             egui::FontId::monospace(6.8),
             Color32::GRAY,
         );
-        my += ik_h + 8.0;
+        my += ik_h + 7.0;
 
         let bpm_a = mixer.deck_a.effective_bpm();
         let bpm_b = mixer.deck_b.effective_bpm();
@@ -3148,7 +3791,7 @@ fn render_djm_a10_unit(
             _ if bpm_b > 0.0 => bpm_b,
             _ => 128.0,
         };
-        let oled_h = 48.0;
+        let oled_h = 46.0;
         let oled_rect = Rect::from_min_size(Pos2::new(mi.left(), my), Vec2::new(mi.width(), oled_h));
         {
             let op = ui.painter();
@@ -3229,7 +3872,7 @@ fn render_djm_a10_unit(
         for (i, &(label, div)) in xpad_divs.iter().enumerate() {
             let xrect = Rect::from_min_size(
                 Pos2::new(mi.left() + i as f32 * (xgw + 2.0), my),
-                Vec2::new(xgw, 22.0),
+                Vec2::new(xgw, 21.0),
             );
             let active = (mixer.beat_fx.beat_div - div).abs() < 0.01;
             let resp = draw_hw_button_at(
@@ -3254,7 +3897,7 @@ fn render_djm_a10_unit(
                 mixer.beat_fx.beat_div = div;
             }
         }
-        my += 28.0;
+        my += 26.0;
 
         let fw3 = (mi.width() - 6.0) / 3.0;
         for (i, (lbl, flag)) in [
@@ -3267,7 +3910,7 @@ fn render_djm_a10_unit(
         {
             let frect = Rect::from_min_size(
                 Pos2::new(mi.left() + i as f32 * (fw3 + 3.0), my),
-                Vec2::new(fw3, 19.0),
+                Vec2::new(fw3, 18.0),
             );
             if draw_hw_button_at(
                 ui,
@@ -3288,7 +3931,7 @@ fn render_djm_a10_unit(
                 *flag = !*flag;
             }
         }
-        my += 26.0;
+        my += 24.0;
 
         ui.painter().text(
             Pos2::new(mi.center().x, my + 4.0),
@@ -3298,7 +3941,7 @@ fn render_djm_a10_unit(
             Color32::GRAY,
         );
         my += 10.0;
-        let fx_bh = ((mi.bottom() - my - 108.0) / 3.0).clamp(19.0, 32.0);
+        let fx_bh = ((mi.bottom() - my - 104.0) / 3.0).clamp(18.0, 30.0);
         for (i, fx) in BeatFxType::ALL.iter().enumerate() {
             let col = i % 3;
             let row = i / 3;
@@ -3343,7 +3986,7 @@ fn render_djm_a10_unit(
         {
             let crect = Rect::from_min_size(
                 Pos2::new(mi.left() + i as f32 * (cw4 + 3.0), my),
-                Vec2::new(cw4, 20.0),
+                Vec2::new(cw4, 19.0),
             );
             let active = mixer.beat_fx.target == *target;
             if draw_hw_button_at(
@@ -3366,7 +4009,7 @@ fn render_djm_a10_unit(
             }
         }
 
-        let foot_h = (mi.bottom() - (my + 26.0)).clamp(52.0, 74.0);
+        let foot_h = (mi.bottom() - (my + 24.0)).clamp(48.0, 72.0);
         let foot_y = mi.bottom() - foot_h;
         let depth_w = mi.width() * 0.34;
         let tap_w = mi.width() * 0.28;
@@ -3591,8 +4234,8 @@ fn render_djm_a10_channel_at(
 
     let knob_count = if four_band_mode { 7 } else { 6 };
     let fixed_bottom_h = 20.0 + 24.0 + 18.0;
-    let avail_after_fixed = (ci.bottom() - y - fixed_bottom_h).max(180.0);
-    let knob_h = ((avail_after_fixed * 0.62) / knob_count as f32).clamp(32.0, 56.0);
+    let avail_after_fixed = (ci.bottom() - y - fixed_bottom_h).max(160.0);
+    let knob_h = ((avail_after_fixed * 0.62) / knob_count as f32).clamp(30.0, 54.0);
 
     let mut draw_ch_knob = |tag: &str,
                             label: &str,
@@ -3714,7 +4357,7 @@ fn render_djm_a10_channel_at(
 
     let assign_h = 16.0;
     let rem_h = (ci.bottom() - y - assign_h - 4.0).max(56.0);
-    let fader_h = rem_h.clamp(70.0, 215.0);
+    let fader_h = rem_h.clamp(68.0, 205.0);
     let fader_y = y + (rem_h - fader_h) * 0.5;
     let meter_w = 9.0;
     let fader_w = (ci.width() - meter_w - 6.0).clamp(38.0, 68.0);
