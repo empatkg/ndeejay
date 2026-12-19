@@ -1,7 +1,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample, Stream};
 use std::collections::VecDeque;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 use std::fs::File;
 use std::path::Path;
 use std::sync::mpsc::Sender;
@@ -13,6 +13,44 @@ use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{MetadataOptions, StandardTagKey};
 use symphonia::core::probe::Hint;
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn sanitize(x: f32) -> f32 {
+    if x.is_finite() && x.abs() > 1.0e-15 {
+        x
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let a = x.abs();
+    if a <= 0.82 {
+        x
+    } else {
+        (0.82 + 0.18 * ((a - 0.82) / 0.18).tanh()).copysign(x)
+    }
+}
+
+#[inline]
+fn svf_step(x: f32, a1: f32, a2: f32, a3: f32, ic1: &mut f32, ic2: &mut f32) -> (f32, f32) {
+    let v3 = x - *ic2;
+    let v1 = a1 * *ic1 + a2 * v3;
+    let v2 = *ic2 + a2 * *ic1 + a3 * v3;
+    *ic1 = sanitize(2.0 * v1 - *ic1);
+    *ic2 = sanitize(2.0 * v2 - *ic2);
+    (v1, v2)
+}
 
 #[derive(Clone)]
 pub struct TrackData {
@@ -230,14 +268,14 @@ impl BeatFxProcessor {
         let alpha_low = (TAU * 250.0 / sr).clamp(0.001, 0.99);
         let alpha_high = (TAU * 2500.0 / sr).clamp(0.001, 0.99);
 
-        self.lp_l += alpha_low * (input[0] - self.lp_l);
-        self.hp_l += alpha_high * (input[0] - self.hp_l);
+        self.lp_l = sanitize(self.lp_l + alpha_low * (input[0] - self.lp_l));
+        self.hp_l = sanitize(self.hp_l + alpha_high * (input[0] - self.hp_l));
         let hi_l = input[0] - self.hp_l;
         let mid_l = input[0] - self.lp_l - hi_l;
         let low_l = self.lp_l;
 
-        self.lp_r += alpha_low * (input[1] - self.lp_r);
-        self.hp_r += alpha_high * (input[1] - self.hp_r);
+        self.lp_r = sanitize(self.lp_r + alpha_low * (input[1] - self.lp_r));
+        self.hp_r = sanitize(self.hp_r + alpha_high * (input[1] - self.hp_r));
         let hi_r = input[1] - self.hp_r;
         let mid_r = input[1] - self.lp_r - hi_r;
         let low_r = self.lp_r;
@@ -302,8 +340,8 @@ impl BeatFxProcessor {
                 let d_l = self.delay_buf[read_l][0];
                 let d_r = self.delay_buf[read_r][1];
                 self.delay_buf[self.write_pos] = [
-                    (send[0] + d_l * fb).clamp(-1.5, 1.5),
-                    (send[1] + d_r * fb).clamp(-1.5, 1.5),
+                    soft_limit(send[0] + d_l * fb),
+                    soft_limit(send[1] + d_r * fb),
                 ];
                 self.write_pos = (self.write_pos + 1) % buf_len;
                 [send[0] + d_l * wet, send[1] + d_r * wet]
@@ -362,8 +400,8 @@ impl BeatFxProcessor {
                     -0.45
                 };
                 self.delay_buf[self.write_pos] = [
-                    (send[0] + delayed[0] * fb).clamp(-1.5, 1.5),
-                    (send[1] + delayed[1] * fb).clamp(-1.5, 1.5),
+                    soft_limit(send[0] + delayed[0] * fb),
+                    soft_limit(send[1] + delayed[1] * fb),
                 ];
                 self.write_pos = (self.write_pos + 1) % buf_len;
                 [
@@ -394,8 +432,8 @@ impl BeatFxProcessor {
                     let ci = self.comb_idx[c];
                     let y = self.comb_bufs[c][ci];
                     self.comb_bufs[c][ci] = [
-                        (send[0] + y[0] * fb).clamp(-1.5, 1.5),
-                        (send[1] + y[1] * fb).clamp(-1.5, 1.5),
+                        soft_limit(send[0] + y[0] * fb),
+                        soft_limit(send[1] + y[1] * fb),
                     ];
                     self.comb_idx[c] = (ci + 1) % clen;
                     acc_l += y[0];
@@ -416,8 +454,8 @@ impl BeatFxProcessor {
         };
 
         [
-            (dry_bypass[0] + processed_send[0]).clamp(-1.5, 1.5),
-            (dry_bypass[1] + processed_send[1]).clamp(-1.5, 1.5),
+            soft_limit(dry_bypass[0] + processed_send[0]),
+            soft_limit(dry_bypass[1] + processed_send[1]),
         ]
     }
 }
@@ -429,6 +467,10 @@ pub struct FourBandEq {
     lp_mid1_r: f32,
     hp_hi_l: f32,
     hp_hi_r: f32,
+    smooth_low: f32,
+    smooth_lmid: f32,
+    smooth_hmid: f32,
+    smooth_hi: f32,
 }
 
 impl FourBandEq {
@@ -440,6 +482,10 @@ impl FourBandEq {
             lp_mid1_r: 0.0,
             hp_hi_l: 0.0,
             hp_hi_r: 0.0,
+            smooth_low: 1.0,
+            smooth_lmid: 1.0,
+            smooth_hmid: 1.0,
+            smooth_hi: 1.0,
         }
     }
 
@@ -454,39 +500,43 @@ impl FourBandEq {
         isolator_mode: bool,
         sr: f32,
     ) -> [f32; 2] {
-        let a_low = (TAU * 220.0 / sr).clamp(0.001, 0.99);
-        let a_mid = (TAU * 1100.0 / sr).clamp(0.001, 0.99);
-        let a_hi = (TAU * 3600.0 / sr).clamp(0.001, 0.99);
+        let safe_sr = sr.max(8_000.0);
+        let a_low = (TAU * 220.0 / safe_sr).clamp(0.001, 0.99);
+        let a_mid = (TAU * 1100.0 / safe_sr).clamp(0.001, 0.99);
+        let a_hi = (TAU * 3600.0 / safe_sr).clamp(0.001, 0.99);
 
         let shape = |g: f32| -> f32 {
+            let clamped = g.max(0.0);
             if isolator_mode {
-                if g <= 0.02 {
-                    0.0
-                } else {
-                    g.powf(1.35)
-                }
+                clamped.powf(1.35)
             } else {
-                g
+                clamped
             }
         };
 
-        let gl = shape(low);
-        let glm = shape(low_mid);
-        let ghm = shape(hi_mid);
-        let gh = shape(hi);
+        let g_smooth = (1.0 - (-TAU * 35.0 / safe_sr).exp()).clamp(0.0005, 0.25);
+        self.smooth_low += g_smooth * (shape(low) - self.smooth_low);
+        self.smooth_lmid += g_smooth * (shape(low_mid) - self.smooth_lmid);
+        self.smooth_hmid += g_smooth * (shape(hi_mid) - self.smooth_hmid);
+        self.smooth_hi += g_smooth * (shape(hi) - self.smooth_hi);
 
-        self.lp_low_l += a_low * (input[0] - self.lp_low_l);
-        self.lp_mid1_l += a_mid * (input[0] - self.lp_mid1_l);
-        self.hp_hi_l += a_hi * (input[0] - self.hp_hi_l);
+        let gl = self.smooth_low;
+        let glm = self.smooth_lmid;
+        let ghm = self.smooth_hmid;
+        let gh = self.smooth_hi;
+
+        self.lp_low_l = sanitize(self.lp_low_l + a_low * (input[0] - self.lp_low_l));
+        self.lp_mid1_l = sanitize(self.lp_mid1_l + a_mid * (input[0] - self.lp_mid1_l));
+        self.hp_hi_l = sanitize(self.hp_hi_l + a_hi * (input[0] - self.hp_hi_l));
         let b_low_l = self.lp_low_l;
         let b_lmid_l = self.lp_mid1_l - self.lp_low_l;
         let b_hi_l = input[0] - self.hp_hi_l;
         let b_hmid_l = input[0] - b_low_l - b_lmid_l - b_hi_l;
         let out_l = b_low_l * gl + b_lmid_l * glm + b_hmid_l * ghm + b_hi_l * gh;
 
-        self.lp_low_r += a_low * (input[1] - self.lp_low_r);
-        self.lp_mid1_r += a_mid * (input[1] - self.lp_mid1_r);
-        self.hp_hi_r += a_hi * (input[1] - self.hp_hi_r);
+        self.lp_low_r = sanitize(self.lp_low_r + a_low * (input[1] - self.lp_low_r));
+        self.lp_mid1_r = sanitize(self.lp_mid1_r + a_mid * (input[1] - self.lp_mid1_r));
+        self.hp_hi_r = sanitize(self.hp_hi_r + a_hi * (input[1] - self.hp_hi_r));
         let b_low_r = self.lp_low_r;
         let b_lmid_r = self.lp_mid1_r - self.lp_low_r;
         let b_hi_r = input[1] - self.hp_hi_r;
@@ -498,30 +548,59 @@ impl FourBandEq {
 }
 
 pub struct ColorFxProcessor {
-    z1_l: f32,
-    z2_l: f32,
-    z1_r: f32,
-    z2_r: f32,
+    // State Cytomic SVF (ZDF/TPT) — stabil saat cutoff disapu cepat
+    svf_ic1_l: f32,
+    svf_ic2_l: f32,
+    svf_ic1_r: f32,
+    svf_ic2_r: f32,
+    last_fx_type: ColorFxType,
+    last_is_neg: bool,
+    // Per-sample smoothing untuk knob & parameter
+    smooth_knob: f32,
+    smooth_param: f32,
+    // Buffer Echo / Space terpisah + feedback damping
     echo_buf: Vec<[f32; 2]>,
     echo_pos: usize,
+    echo_lp_l: f32,
+    echo_lp_r: f32,
+    // State Noise stereo terpisah
+    noise_lp_l: f32,
+    noise_lp_r: f32,
+    noise_seed: u32,
+    // State Crush
     crush_hold: [f32; 2],
     crush_cnt: usize,
-    noise_seed: u32,
 }
 
 impl ColorFxProcessor {
     pub fn new() -> Self {
         Self {
-            z1_l: 0.0,
-            z2_l: 0.0,
-            z1_r: 0.0,
-            z2_r: 0.0,
-            echo_buf: vec![[0.0, 0.0]; 24000],
+            svf_ic1_l: 0.0,
+            svf_ic2_l: 0.0,
+            svf_ic1_r: 0.0,
+            svf_ic2_r: 0.0,
+            last_fx_type: ColorFxType::Filter,
+            last_is_neg: false,
+            smooth_knob: 0.0,
+            smooth_param: 0.5,
+            echo_buf: vec![[0.0, 0.0]; 65536],
             echo_pos: 0,
+            echo_lp_l: 0.0,
+            echo_lp_r: 0.0,
+            noise_lp_l: 0.0,
+            noise_lp_r: 0.0,
+            noise_seed: 0x1234_5678,
             crush_hold: [0.0, 0.0],
             crush_cnt: 0,
-            noise_seed: 0x1234_5678,
         }
+    }
+
+    #[inline]
+    fn reset_svf(&mut self) {
+        self.svf_ic1_l = 0.0;
+        self.svf_ic2_l = 0.0;
+        self.svf_ic1_r = 0.0;
+        self.svf_ic2_r = 0.0;
     }
 
     pub fn process(
@@ -533,112 +612,231 @@ impl ColorFxProcessor {
         bpm: f32,
         sr: f32,
     ) -> [f32; 2] {
-        if knob.abs() <= 0.02 {
-            return input;
+        let safe_sr = sr.max(8_000.0);
+        let target_knob = if knob.is_finite() {
+            knob.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let target_param = if param.is_finite() {
+            param.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+
+        // Reset seluruh state saat user mengganti jenis Sound Color FX
+        if fx_type != self.last_fx_type {
+            self.reset_svf();
+            self.echo_buf.fill([0.0, 0.0]);
+            self.echo_pos = 0;
+            self.echo_lp_l = 0.0;
+            self.echo_lp_r = 0.0;
+            self.noise_lp_l = 0.0;
+            self.noise_lp_r = 0.0;
+            self.crush_hold = input;
+            self.crush_cnt = 0;
+            self.smooth_knob = 0.0;
+            self.smooth_param = target_param;
+            self.last_fx_type = fx_type;
+            self.last_is_neg = target_knob < 0.0;
         }
-        let amount = knob.abs().clamp(0.02, 1.0);
-        let p = param.clamp(0.0, 1.0);
+
+        // One-pole parameter smoothing (~7.2 ms) untuk menghilangkan zipper noise & pop
+        let c_smooth = (1.0 - (-TAU * 22.0 / safe_sr).exp()).clamp(0.0005, 0.25);
+        self.smooth_knob += c_smooth * (target_knob - self.smooth_knob);
+        self.smooth_param += c_smooth * (target_param - self.smooth_param);
+
+        let mag = self.smooth_knob.abs();
+        let p = self.smooth_param;
 
         match fx_type {
             ColorFxType::Filter => {
-                let is_lpf = knob < 0.0;
-                let cutoff = if is_lpf {
-                    18000.0 * (80.0_f32 / 18000.0).powf(amount)
-                } else {
-                    30.0 * (6500.0_f32 / 30.0).powf(amount)
+                if mag <= 0.015 {
+                    self.reset_svf();
+                    return input;
                 }
-                .clamp(30.0, (sr * 0.45).min(18000.0));
 
-                let w0 = TAU * cutoff / sr;
-                let cos_w0 = w0.cos();
-                let sin_w0 = w0.sin();
-                let q = 0.8 + p * 3.2;
-                let alpha = sin_w0 / (2.0 * q);
-                let a0 = 1.0 + alpha;
+                let is_lpf = self.smooth_knob < 0.0;
+                if is_lpf != self.last_is_neg {
+                    self.reset_svf();
+                    self.last_is_neg = is_lpf;
+                }
 
-                let (b0, b1, b2) = if is_lpf {
-                    let b1 = (1.0 - cos_w0) / a0;
-                    (b1 * 0.5, b1, b1 * 0.5)
+                // Fade wet mulus dari titik tengah (0.015..0.16) agar tidak ada lonjakan awal
+                let mix = smoothstep(0.015, 0.16, mag);
+                let t_freq = ((mag - 0.015) / (1.0 - 0.015)).clamp(0.0, 1.0);
+                let cutoff = if is_lpf {
+                    18_500.0 * (100.0_f32 / 18_500.0).powf(t_freq.powf(0.90))
                 } else {
-                    let b1 = -(1.0 + cos_w0) / a0;
-                    (-b1 * 0.5, b1, -b1 * 0.5)
+                    25.0 * (8_500.0_f32 / 25.0).powf(t_freq.powf(1.05))
+                }
+                .clamp(22.0, (safe_sr * 0.44).min(18_500.0));
+
+                // Redam resonansi di sub-bass (<220 Hz) dan treble ekstrem (>10 kHz)
+                let low_damp = ((cutoff - 35.0) / 185.0).clamp(0.15, 1.0);
+                let hi_damp = ((16_000.0 - cutoff) / 6_000.0).clamp(0.25, 1.0);
+                // Q naik bertahap bersama mix — tidak pernah langsung melonjak dari tengah
+                let q = 0.707_106_77 + p * 2.5 * mix * low_damp * hi_damp;
+
+                let g = (PI * cutoff / safe_sr).tan();
+                let k = 1.0 / q;
+                let a1 = 1.0 / (1.0 + g * (g + k));
+                let a2 = g * a1;
+                let a3 = g * a2;
+                let comp = 1.0 / (1.0 + 0.14 * (q - 0.707_106_77));
+
+                let (v1_l, v2_l) =
+                    svf_step(input[0], a1, a2, a3, &mut self.svf_ic1_l, &mut self.svf_ic2_l);
+                let (v1_r, v2_r) =
+                    svf_step(input[1], a1, a2, a3, &mut self.svf_ic1_r, &mut self.svf_ic2_r);
+
+                let wet_l = if is_lpf {
+                    v2_l
+                } else {
+                    input[0] - k * v1_l - v2_l
                 };
-                let a1 = (-2.0 * cos_w0) / a0;
-                let a2 = (1.0 - alpha) / a0;
-
-                let out_l = b0 * input[0] + self.z1_l;
-                self.z1_l = b1 * input[0] - a1 * out_l + self.z2_l;
-                self.z2_l = b2 * input[0] - a2 * out_l;
-
-                let out_r = b0 * input[1] + self.z1_r;
-                self.z1_r = b1 * input[1] - a1 * out_r + self.z2_r;
-                self.z2_r = b2 * input[1] - a2 * out_r;
-
-                [out_l.clamp(-1.5, 1.5), out_r.clamp(-1.5, 1.5)]
-            }
-            ColorFxType::Sweep => {
-                let center_hz = 140.0 * (6000.0_f32 / 140.0).powf(amount);
-                let w0 = TAU * center_hz.clamp(80.0, sr * 0.4) / sr;
-                let q = 1.2 + p * 4.0;
-                let alpha = w0.sin() / (2.0 * q);
-                let a0 = 1.0 + alpha;
-                let b0 = alpha / a0;
-                let b2 = -alpha / a0;
-                let a1 = (-2.0 * w0.cos()) / a0;
-                let a2 = (1.0 - alpha) / a0;
-
-                let bp_l = b0 * input[0] + self.z1_l;
-                self.z1_l = -a1 * bp_l + self.z2_l;
-                self.z2_l = b2 * input[0] - a2 * bp_l;
-
-                let bp_r = b0 * input[1] + self.z1_r;
-                self.z1_r = -a1 * bp_r + self.z2_r;
-                self.z2_r = b2 * input[1] - a2 * bp_r;
+                let wet_r = if is_lpf {
+                    v2_r
+                } else {
+                    input[1] - k * v1_r - v2_r
+                };
 
                 [
-                    (input[0] * (1.0 - amount * 0.6) + bp_l * (1.4 + p)).clamp(-1.5, 1.5),
-                    (input[1] * (1.0 - amount * 0.6) + bp_r * (1.4 + p)).clamp(-1.5, 1.5),
+                    soft_limit(input[0] + (wet_l * comp - input[0]) * mix),
+                    soft_limit(input[1] + (wet_r * comp - input[1]) * mix),
+                ]
+            }
+            ColorFxType::Sweep => {
+                if mag <= 0.015 {
+                    self.reset_svf();
+                    return input;
+                }
+
+                let is_notch = self.smooth_knob < 0.0;
+                if is_notch != self.last_is_neg {
+                    self.reset_svf();
+                    self.last_is_neg = is_notch;
+                }
+
+                let mix = smoothstep(0.015, 0.16, mag);
+                let t = ((mag - 0.015) / (1.0 - 0.015)).clamp(0.0, 1.0);
+
+                let (cutoff, q) = if is_notch {
+                    (
+                        (2_800.0 * (180.0_f32 / 2_800.0).powf(t)).clamp(60.0, safe_sr * 0.42),
+                        0.9 + p * 1.6 * mix,
+                    )
+                } else {
+                    (
+                        (220.0 * (6_500.0_f32 / 220.0).powf(t)).clamp(60.0, safe_sr * 0.42),
+                        1.0 + p * 2.2 * mix,
+                    )
+                };
+
+                let g = (PI * cutoff / safe_sr).tan();
+                let k = 1.0 / q;
+                let a1 = 1.0 / (1.0 + g * (g + k));
+                let a2 = g * a1;
+                let a3 = g * a2;
+
+                let (v1_l, _) =
+                    svf_step(input[0], a1, a2, a3, &mut self.svf_ic1_l, &mut self.svf_ic2_l);
+                let (v1_r, _) =
+                    svf_step(input[1], a1, a2, a3, &mut self.svf_ic1_r, &mut self.svf_ic2_r);
+
+                // Bandpass ternormalisasi (k * v1) agar puncak resonansi tetap unity gain
+                let (wet_l, wet_r) = if is_notch {
+                    (
+                        (input[0] - k * v1_l) * (1.0 - 0.15 * t),
+                        (input[1] - k * v1_r) * (1.0 - 0.15 * t),
+                    )
+                } else {
+                    (k * v1_l * 1.15, k * v1_r * 1.15)
+                };
+
+                [
+                    soft_limit(input[0] + (wet_l - input[0]) * mix),
+                    soft_limit(input[1] + (wet_r - input[1]) * mix),
                 ]
             }
             ColorFxType::DubEcho | ColorFxType::Space => {
                 let len = self.echo_buf.len();
                 let d_samples = if fx_type == ColorFxType::DubEcho {
-                    ((60.0 / bpm.clamp(60.0, 220.0)) * 0.5 * sr) as usize
+                    ((60.0 / bpm.clamp(60.0, 220.0)) * 0.5 * safe_sr) as usize
                 } else {
-                    (sr * (0.045 + p * 0.08)) as usize
+                    (safe_sr * (0.045 + p * 0.08)) as usize
                 }
                 .clamp(64, len - 2);
+
                 let r_pos = (self.echo_pos + len - d_samples) % len;
                 let d = self.echo_buf[r_pos];
-                let fb = 0.35 + p * 0.45;
+
+                if mag <= 0.015 {
+                    self.echo_lp_l = sanitize(self.echo_lp_l * 0.5);
+                    self.echo_lp_r = sanitize(self.echo_lp_r * 0.5);
+                    self.echo_buf[self.echo_pos] = [d[0] * 0.5, d[1] * 0.5];
+                    self.echo_pos = (self.echo_pos + 1) % len;
+                    return input;
+                }
+
+                // Lowpass damping di jalur feedback agar echo hangat & tidak pernah pecah
+                self.echo_lp_l = sanitize(self.echo_lp_l + 0.35 * (d[0] - self.echo_lp_l));
+                self.echo_lp_r = sanitize(self.echo_lp_r + 0.35 * (d[1] - self.echo_lp_r));
+
+                let mix = smoothstep(0.015, 0.16, mag) * mag;
+                let fb = 0.32 + p * 0.42;
                 self.echo_buf[self.echo_pos] = [
-                    (input[0] + d[0] * fb).clamp(-1.5, 1.5),
-                    (input[1] + d[1] * fb).clamp(-1.5, 1.5),
+                    soft_limit(input[0] * mix + self.echo_lp_l * fb),
+                    soft_limit(input[1] * mix + self.echo_lp_r * fb),
                 ];
                 self.echo_pos = (self.echo_pos + 1) % len;
+
                 [
-                    (input[0] + d[0] * amount * 0.85).clamp(-1.5, 1.5),
-                    (input[1] + d[1] * amount * 0.85).clamp(-1.5, 1.5),
+                    soft_limit(input[0] + self.echo_lp_l * mix * 0.78),
+                    soft_limit(input[1] + self.echo_lp_r * mix * 0.78),
                 ]
             }
             ColorFxType::Noise => {
+                if mag <= 0.015 {
+                    self.noise_lp_l = 0.0;
+                    self.noise_lp_r = 0.0;
+                    return input;
+                }
+
                 self.noise_seed = self
                     .noise_seed
                     .wrapping_mul(1_664_525)
                     .wrapping_add(1_013_904_223);
-                let white = ((self.noise_seed >> 9) as f32 / (1u32 << 23) as f32) * 2.0 - 1.0;
-                let alpha = (0.02 + amount * 0.65).clamp(0.01, 0.9);
-                self.z1_l += alpha * (white - self.z1_l);
-                let n_gain = amount * (0.12 + p * 0.38);
+                let white_l = ((self.noise_seed >> 9) as f32 / (1u32 << 23) as f32) * 2.0 - 1.0;
+
+                self.noise_seed = self
+                    .noise_seed
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223);
+                let white_r = ((self.noise_seed >> 9) as f32 / (1u32 << 23) as f32) * 2.0 - 1.0;
+
+                let alpha = (0.02 + mag * 0.65).clamp(0.01, 0.9);
+                self.noise_lp_l = sanitize(self.noise_lp_l + alpha * (white_l - self.noise_lp_l));
+                self.noise_lp_r = sanitize(self.noise_lp_r + alpha * (white_r - self.noise_lp_r));
+
+                let mix = smoothstep(0.015, 0.18, mag);
+                let n_gain = mix * mag * (0.12 + p * 0.32);
                 [
-                    (input[0] + self.z1_l * n_gain).clamp(-1.5, 1.5),
-                    (input[1] - self.z1_l * n_gain).clamp(-1.5, 1.5),
+                    soft_limit(input[0] + self.noise_lp_l * n_gain),
+                    soft_limit(input[1] + self.noise_lp_r * n_gain),
                 ]
             }
             ColorFxType::Crush => {
-                let hold_step = (1.0 + amount * (6.0 + p * 22.0)) as usize;
+                if mag <= 0.015 {
+                    self.crush_cnt = 0;
+                    self.crush_hold = input;
+                    return input;
+                }
+
+                let mix = smoothstep(0.015, 0.18, mag);
+                let hold_step = (1.0 + mag * (6.0 + p * 22.0)).round() as usize;
                 if self.crush_cnt == 0 {
-                    let levels = (32.0 - amount * 26.0).max(3.0);
+                    let levels = (32.0 - mag * 26.0).max(3.0);
                     self.crush_hold = [
                         (input[0] * levels).round() / levels,
                         (input[1] * levels).round() / levels,
@@ -646,8 +844,8 @@ impl ColorFxProcessor {
                 }
                 self.crush_cnt = (self.crush_cnt + 1) % hold_step.max(1);
                 [
-                    input[0] * (1.0 - amount) + self.crush_hold[0] * amount,
-                    input[1] * (1.0 - amount) + self.crush_hold[1] * amount,
+                    soft_limit(input[0] + (self.crush_hold[0] - input[0]) * mix),
+                    soft_limit(input[1] + (self.crush_hold[1] - input[1]) * mix),
                 ]
             }
         }
@@ -1415,8 +1613,8 @@ where
                         );
                     }
 
-                    let local_l = mix[0].clamp(-1.0, 1.0);
-                    let local_r = mix[1].clamp(-1.0, 1.0);
+                    let local_l = soft_limit(mix[0]);
+                    let local_r = soft_limit(mix[1]);
 
                     if has_tx && local_active {
                         mixer.tx_skip_toggle = !mixer.tx_skip_toggle;
@@ -1442,8 +1640,8 @@ where
                     p_peak = p_peak.max(p_l.abs().max(p_r.abs()));
 
                     // Headphone Cue Blend jika CUE 1 atau CUE 2 aktif
-                    let mut out_l = (local_l * mon_gain + p_l).clamp(-1.0, 1.0);
-                    let mut out_r = (local_r * mon_gain + p_r).clamp(-1.0, 1.0);
+                    let mut out_l = soft_limit(local_l * mon_gain + p_l);
+                    let mut out_r = soft_limit(local_r * mon_gain + p_r);
                     if cue_a || cue_b {
                         let mut cue_sig = [0.0_f32, 0.0_f32];
                         if cue_a {
@@ -1454,10 +1652,8 @@ where
                             cue_sig[0] += b[0];
                             cue_sig[1] += b[1];
                         }
-                        out_l = ((cue_sig[0] * (1.0 - hp_mix) + out_l * hp_mix) * hp_lvl)
-                            .clamp(-1.0, 1.0);
-                        out_r = ((cue_sig[1] * (1.0 - hp_mix) + out_r * hp_mix) * hp_lvl)
-                            .clamp(-1.0, 1.0);
+                        out_l = soft_limit((cue_sig[0] * (1.0 - hp_mix) + out_l * hp_mix) * hp_lvl);
+                        out_r = soft_limit((cue_sig[1] * (1.0 - hp_mix) + out_r * hp_mix) * hp_lvl);
                     }
 
                     peak_l = peak_l.max(local_l.abs());
